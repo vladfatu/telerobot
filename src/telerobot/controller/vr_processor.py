@@ -19,7 +19,6 @@ from lerobot.robots.so_follower.robot_kinematic_processor import (
     GripperVelocityToJoint,
     InverseKinematicsEEToJoints,
 )
-from lerobot.teleoperators.phone.config_phone import PhoneOS
 from lerobot.utils.rotation import Rotation
 
 
@@ -32,12 +31,8 @@ class MapVRActionToRobotAction(RobotActionProcessorStep):
     This processor step acts as a bridge between the VR teleoperator's output
     and the robot's expected action format. It remaps the VR's 6-DoF pose
     (position and rotation) to the robot's target end-effector pose, applying
-    necessary axis inversions and swaps. It also interprets platform-specific
-    button presses to generate a gripper command.
-
-    Attributes:
-        platform: The operating system of the phone (iOS or Android), used
-            to determine the correct button mappings for the gripper.
+    necessary axis inversions and swaps. It uses the joystick input to
+    generate a gripper command.
     """
 
     _enabled_prev: bool = field(default=False, init=False, repr=False)
@@ -73,15 +68,6 @@ class MapVRActionToRobotAction(RobotActionProcessorStep):
         # rotvec = [0.0, 0.0, 0.0]
 
         gripper_vel = joystickX
-        # # Map certain inputs to certain actions
-        # if self.platform == PhoneOS.IOS:
-        #     gripper_vel = float(inputs.get("a3", 0.0))
-        # else:
-        #     a = float(inputs.get("reservedButtonA", 0.0))
-        #     b = float(inputs.get("reservedButtonB", 0.0))
-        #     gripper_vel = (
-        #         a - b
-        #     )  # Positive if a is pressed, negative if b is pressed, 0 if both or neither are pressed
 
         # For some actions we need to invert the axis
         action["enabled"] = enabled
