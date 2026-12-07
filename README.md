@@ -94,6 +94,17 @@ Find your laptop's local IP address:
 ipconfig getifaddr en0
 ```
 
+### Allow Telerobot through UFW
+
+If the host uses UFW (enabled by default on Omarchy), allow TCP ports `8765` for the WebXR page and `8080` for the WebSocket connection. Replace `192.168.10.25` with the host's local IP address.
+
+```bash
+sudo ufw allow proto tcp from any to 192.168.10.25 port 8080,8765 comment 'Telerobot'
+sudo ufw status numbered
+```
+
+Look for the `Telerobot` comment on the `ALLOW IN` rule for both ports. The rule allows connections from any source that can reach the host IP.
+
 ## Connecting the Headset
 
 Open the Meta Quest browser and navigate to:
