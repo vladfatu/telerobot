@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from lerobot.cameras.opencv.configuration_opencv import OpenCVCameraConfig
@@ -13,6 +13,10 @@ from lerobot.robots.so_follower import SOFollower
 from lerobot.robots.so_follower.config_so_follower import SOFollowerConfig, SOFollowerRobotConfig
 from lerobot.robots.bi_so_follower.config_bi_so_follower import BiSOFollowerConfig
 from lerobot.robots.bi_so_follower.bi_so_follower import BiSOFollower
+
+
+if TYPE_CHECKING:
+    from telerobot.simulation.robot import SimRobot
 
 
 @dataclass
@@ -28,7 +32,7 @@ class CameraConfig:
 class ArmConfig:
     """Configuration for a single robot arm."""
     type: str
-    port: str
+    port: str | None
     use_degrees: bool = True
     regularization: float = 1e-3
     end_effector_step_sizes: dict[str, float] = field(default_factory=lambda: {"x": 0.5, "y": 0.5, "z": 0.5})
@@ -58,6 +62,7 @@ class RobotConfig:
     arms: dict[str, ArmConfig]
     dataset: DatasetConfig | None = None
     use_rerun: bool = True
+    sim: bool = False
 
 
 def load_config(path: str | Path) -> RobotConfig:
@@ -83,9 +88,15 @@ def load_config(path: str | Path) -> RobotConfig:
     with open(path) as f:
         raw: dict[str, Any] = yaml.safe_load(f)
 
+    sim = raw.get("sim", False)
+    if not isinstance(sim, bool):
+        raise ValueError("sim must be a YAML boolean (true or false)")
+    if sim and (not raw.get("arms") or set(raw["arms"]) - {"left", "right"}):
+        raise ValueError("Simulation requires a left arm, a right arm, or both")
+
     # Parse cameras
     cameras: dict[str, CameraConfig] = {}
-    for name, cam in raw.get("cameras", {}).items():
+    for name, cam in ({} if sim else raw.get("cameras", {})).items():
         cameras[name] = CameraConfig(
             index=cam["index"],
             width=cam.get("width", 640),
@@ -96,16 +107,18 @@ def load_config(path: str | Path) -> RobotConfig:
     # Parse arms
     arms: dict[str, ArmConfig] = {}
     for name, arm in raw.get("arms", {}).items():
-        arm_cameras = arm.get("cameras", [])
+        arm_cameras = [] if sim else arm.get("cameras", [])
         # Validate that referenced cameras exist
         for cam_name in arm_cameras:
             if cam_name not in cameras:
                 raise ValueError(
                     f"Arm '{name}' references camera '{cam_name}' which is not defined in cameras section."
                 )
+        if sim and (arm["type"] not in {"so100", "so101"} or not arm.get("use_degrees", True)):
+            raise ValueError("Simulation uses the SO101 model and requires use_degrees: true")
         arms[name] = ArmConfig(
             type=arm["type"],
-            port=arm["port"],
+            port=None if sim else arm["port"],
             use_degrees=arm.get("use_degrees", True),
             regularization=arm.get("regularization", 1e-3),
             end_effector_step_sizes=arm.get("end_effector_step_sizes", {"x": 0.5, "y": 0.5, "z": 0.5}),
@@ -136,15 +149,17 @@ def load_config(path: str | Path) -> RobotConfig:
         fps=robot_section.get("fps", 30),
         cameras=cameras,
         arms=arms,
+        sim=sim,
         dataset=dataset_cfg,
         use_rerun=robot_section.get("use_rerun", True),
     )
 
 
-def load_robot(path: str | Path) -> tuple[Robot, RobotConfig]:
+def load_robot(path: str | Path) -> tuple[Robot | SimRobot, RobotConfig]:
     """Load config and build a ready-to-use robot.
 
-    Returns a BiSOFollower when the config defines two arms ("left" and "right"),
+    In simulation mode, builds a MuJoCo robot from the bundled SO101 assets.
+    In hardware mode, returns a BiSOFollower when the config defines two arms ("left" and "right"),
     or a single SOFollower when only one arm is defined.
 
     Args:
@@ -154,6 +169,15 @@ def load_robot(path: str | Path) -> tuple[Robot, RobotConfig]:
         A tuple of (robot_instance, config).
     """
     cfg = load_config(path)
+
+    if cfg.sim:
+        try:
+            from telerobot.simulation.robot import SimRobot
+        except ModuleNotFoundError as exc:
+            if exc.name == "mujoco":
+                raise RuntimeError("Install simulation support with poetry install -E sim") from exc
+            raise
+        return SimRobot(cfg), cfg
 
     # Build camera configs
     camera_configs = {

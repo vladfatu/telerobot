@@ -8,6 +8,7 @@
  */
 AFRAME.registerComponent('video-panel', {
   schema: {
+    stream: { type: 'string', default: '' },
     radius: { type: 'number', default: 2 },        // Distance from user
     height: { type: 'number', default: 1.5 },      // Height of panel center
     maxWidth: { type: 'number', default: 1.6 },    // Max panel width
@@ -32,7 +33,7 @@ AFRAME.registerComponent('video-panel', {
   },
 
   createUnifiedPanel: async function() {
-    const cameras = await WebRTCManager.getCameras();
+    const cameras = this.data.stream ? [this.data.stream] : await WebRTCManager.getCameras();
     console.log('Available cameras:', cameras);
 
     if (cameras.length === 0) {
@@ -144,7 +145,7 @@ AFRAME.registerComponent('video-panel', {
 
     // Create hidden video element
     const videoEl = document.createElement('video');
-    videoEl.id = `video-stream-${index}`;
+    videoEl.id = `video-stream-${this.el.id}-${index}`;
     videoEl.setAttribute('playsinline', '');
     videoEl.setAttribute('autoplay', '');
     videoEl.muted = true;
@@ -345,7 +346,7 @@ AFRAME.registerComponent('video-panel', {
     const assets = document.querySelector('a-assets') || this.createAssets();
 
     const assetVideo = document.createElement('video');
-    assetVideo.id = `asset-video-stream-${stream.index}`;
+    assetVideo.id = `asset-video-stream-${this.el.id}-${stream.index}`;
     assetVideo.srcObject = stream.videoEl.srcObject;
     assetVideo.setAttribute('playsinline', '');
     assetVideo.setAttribute('autoplay', '');
@@ -358,7 +359,7 @@ AFRAME.registerComponent('video-panel', {
     planeEl.setAttribute('position', `${x} ${y} 0.026`);
     planeEl.setAttribute('width', width);
     planeEl.setAttribute('height', height);
-    planeEl.setAttribute('material', `shader: flat; src: #asset-video-stream-${stream.index}; side: front`);
+    planeEl.setAttribute('material', `shader: flat; src: #${assetVideo.id}; side: front`);
     this.panel.appendChild(planeEl);
     stream.planeEl = planeEl;
 

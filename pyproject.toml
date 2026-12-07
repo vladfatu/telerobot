@@ -19,6 +19,11 @@ telerobot = "telerobot.cli:main"
 python = "^3.11"
 pyyaml = "^6.0.3"
 
+mujoco = { version = "3.3.7", optional = true }
+
+[tool.poetry.extras]
+sim = ["mujoco"]
+
 [tool.poetry.group.dev.dependencies]
 lerobot = "0.4.4"
 feetech-servo-sdk = "^1.0.0"

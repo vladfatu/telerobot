@@ -44,6 +44,7 @@ class SORobotKinematics(RobotKinematics):
 
 
 _KINEMATICS_REGISTRY: dict[str, type[RobotKinematics]] = {
+    "so101": SORobotKinematics,
     "so100": SORobotKinematics,
 }
 

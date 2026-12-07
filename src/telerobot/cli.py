@@ -74,7 +74,7 @@ def main():
     config_path = getattr(args, "config", DEFAULT_CONFIG_PATH)
     duo_robot, cfg = load_robot(config_path)
 
-    camera_server = setup_webxr_server(duo_robot, logger, dataset_configured=cfg.dataset is not None)
+    camera_server = setup_webxr_server(duo_robot, logger, dataset_configured=cfg.dataset is not None, sim=cfg.sim)
     teleop_device = setup_websocket_server()
 
     controller = build_controller(duo_robot, cfg)
@@ -103,6 +103,9 @@ def main():
         while True:
             t0 = time.perf_counter()
             t_control = t_rerun = t_dataset = None  # TODO: Remove timing debug
+
+            if cfg.sim:
+                duo_robot.step()
 
             # Get teleop action
             vr_obs = teleop_device.last_observation
@@ -153,7 +156,10 @@ def main():
             # Always stream cameras — reuse obs frames when available, otherwise read directly
             for cam_name, cam in duo_robot.cameras.items():
                 frame = camera_frames.get(cam_name) if camera_frames else cam.async_read()
-                camera_server.update_camera_frame(cam_name, frame)
+                # MuJoCo observations are RGB. The streaming tracks accept BGR.
+                camera_server.update_camera_frame(cam_name, frame[:, :, ::-1] if cfg.sim else frame)
+            if cfg.sim:
+                camera_server.simulation_track.update_frame(duo_robot.render("overview")[:, :, ::-1])
 
             t_camera = time.perf_counter()  # TODO: Remove timing debug
 
@@ -165,6 +171,8 @@ def main():
     except KeyboardInterrupt:
         log_message(logger, "\nStopping teleop...")
     finally:
+        if cfg.sim:
+            duo_robot.disconnect()
         finalize_dataset(dataset, push_to_hub, logger)
 
 

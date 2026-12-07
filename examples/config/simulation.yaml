@@ -1,0 +1,15 @@
+sim: true
+
+robot:
+  id: simulated_so101
+  fps: 30
+  use_rerun: false
+
+# Each side uses the matching VR controller. Remove either arm for single-arm mode.
+arms:
+  right:
+    type: so101
+    end_effector_step_sizes: { x: 0.8, y: 0.8, z: 0.8 }
+  left:
+    type: so101
+    end_effector_step_sizes: { x: 0.8, y: 0.8, z: 0.8 }

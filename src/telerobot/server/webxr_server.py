@@ -60,10 +60,11 @@ class WebXRServer:
         """Simple health check endpoint."""
         return web.json_response({"status": "ok", "cameras": list(self.camera_tracks.keys())})
 
-    def __init__(self, host: str = "0.0.0.0", port: int = 8765, ssl_context=None, dataset_configured: bool = False):
+    def __init__(self, host: str = "0.0.0.0", port: int = 8765, ssl_context=None, dataset_configured: bool = False, sim: bool = False):
         self.host = host
         self.port = port
         self.ssl_context = ssl_context
+        self.simulation_track = CameraStreamTrack("MuJoCo") if sim else None
         self.dataset_configured = dataset_configured
         self.app = web.Application()
         self.pcs: set = set()
@@ -119,6 +120,10 @@ class WebXRServer:
                 f'<script>window.telerobotConfig = '
                 f'{{ "datasetConfigured": {str(self.dataset_configured).lower()} }};</script>\n'
             )
+            if self.simulation_track is not None:
+                html_content = html_content.replace("<!-- Simulation panel -->",
+                    '<a-entity id="simulation-panel" position="1.60 1.15 0" '
+                    'video-panel="stream: MuJoCo; maxWidth: 1.4"></a-entity>')
             html_content = html_content.replace('<script src="js/websocket-manager.js"></script>',
                 config_script + '    <script src="js/websocket-manager.js"></script>')
             return web.Response(text=html_content, content_type='text/html')
@@ -152,8 +157,11 @@ class WebXRServer:
                     self.pcs.discard(pc)
         
         # Add video track
-        if camera_name in self.camera_tracks:
-            pc.addTrack(self.camera_tracks[camera_name])
+        track = self.camera_tracks.get(camera_name)
+        if self.simulation_track is not None and camera_name == self.simulation_track.camera_name:
+            track = self.simulation_track
+        if track is not None:
+            pc.addTrack(track)
         
         await pc.setRemoteDescription(offer)
         answer = await pc.createAnswer()
@@ -232,7 +240,7 @@ def create_ssl_context(cert_file: str, key_file: str):
     return ssl_context
 
 
-def create_webxr_server(camera_names, use_https=False, cert_file=None, key_file=None, dataset_configured: bool = False) -> WebXRServer:
+def create_webxr_server(camera_names, use_https=False, cert_file=None, key_file=None, dataset_configured: bool = False, sim: bool = False) -> WebXRServer:
     """Create and configure the WebXR server."""
     ssl_context = None
     
@@ -248,7 +256,7 @@ def create_webxr_server(camera_names, use_https=False, cert_file=None, key_file=
         ssl_context = create_ssl_context(cert_file, key_file)
         print(f"✅ SSL enabled with {cert_file}")
     
-    server = WebXRServer(ssl_context=ssl_context, dataset_configured=dataset_configured)
+    server = WebXRServer(ssl_context=ssl_context, dataset_configured=dataset_configured, sim=sim)
     
     # Add your camera streams
     for camera_name in camera_names:
@@ -257,7 +265,7 @@ def create_webxr_server(camera_names, use_https=False, cert_file=None, key_file=
     return server
 
 
-def setup_webxr_server(robot, logger, dataset_configured: bool = False):
+def setup_webxr_server(robot, logger, dataset_configured: bool = False, sim: bool = False):
     """Initialize and start the WebXR server in a background thread."""
     use_https = True  # Set to False for HTTP
     cert_file = "ssl_cert/server.crt"
@@ -269,6 +277,7 @@ def setup_webxr_server(robot, logger, dataset_configured: bool = False):
         cert_file=cert_file,
         key_file=key_file,
         dataset_configured=dataset_configured,
+        sim=sim,
     )
 
     server_thread = threading.Thread(target=camera_server.run_in_thread, daemon=True)

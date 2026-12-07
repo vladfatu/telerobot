@@ -21,8 +21,9 @@ class Controller(ABC):
         self.cfg = cfg
         self.has_initial_position = True
 
-    def _build_processor(self, motor_names: list[str], arm_cfg: ArmConfig):
+    def _build_processor(self, arm: Robot, arm_cfg: ArmConfig):
         """Create a kinematics solver and VR-to-arm processor pipeline."""
+        motor_names = arm.motor_names if self.cfg.sim else list(arm.bus.motors)
         kinematics_solver = build_kinematics(
             arm_type=arm_cfg.type,
             motor_names=motor_names,
@@ -73,7 +74,7 @@ class SingleController(Controller):
     def _build_processors(self) -> None:
         arm_cfg = self.cfg.arms[self.arm_name]
         self.processor = self._build_processor(
-            list(self.robot.bus.motors.keys()),
+            self.robot,
             arm_cfg=arm_cfg,
         )
 
@@ -114,11 +115,11 @@ class BiController(Controller):
     def _build_processors(self) -> None:
         self.processors = {
             "left": self._build_processor(
-                list(self.robot.left_arm.bus.motors.keys()),
+                self.robot.left_arm,
                 arm_cfg=self.cfg.arms["left"],
             ),
             "right": self._build_processor(
-                list(self.robot.right_arm.bus.motors.keys()),
+                self.robot.right_arm,
                 arm_cfg=self.cfg.arms["right"],
             ),
         }
@@ -172,6 +173,8 @@ class BiController(Controller):
 
 def build_controller(robot: Robot, cfg: RobotConfig) -> Controller:
     """Create the appropriate controller based on the robot type."""
+    if cfg.sim:
+        return SingleController(robot, cfg) if len(cfg.arms) == 1 else BiController(robot, cfg)
     if isinstance(robot, SOFollower):
         return SingleController(robot, cfg)
     if isinstance(robot, BiSOFollower):

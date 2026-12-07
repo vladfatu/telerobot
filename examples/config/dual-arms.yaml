@@ -1,6 +1,8 @@
 # Telerobot Configuration
 # Copy this file to config.yaml and adjust to match your setup.
 
+sim: false
+
 robot:
   id: duo_robot
   fps: 30
