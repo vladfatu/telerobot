@@ -8,7 +8,7 @@ https://github.com/user-attachments/assets/666a8bd1-4923-46d0-863d-0c314d126301
 
 - ### A Meta Quest headset 
 I only tested with Quest 3, but it should work with Quest 2 as well. If you have a different model and want to help support it, please open an issue or submit a PR!
-- ### Python 3.11+
+- ### Python 3.12+
 - ### [Poetry](https://python-poetry.org/) for dependency management:
 ```bash
 curl -sSL https://install.python-poetry.org | python3 -
@@ -30,7 +30,7 @@ mkdir -p ssl_cert && openssl req -x509 -newkey rsa:4096 -keyout ssl_cert/server.
 
 ## Configuration
 
-Telerobot requires a `config.yaml` file at the project root. Ready-made templates are provided in `examples/config/` — pick the one that matches your setup:
+Telerobot reads `config.yaml` by default. You can also pass a YAML file with `telerobot run -c`. Pick a template from `examples/config/` for your setup.
 
 | Setup | Template |
 |---|---|
@@ -38,7 +38,7 @@ Telerobot requires a `config.yaml` file at the project root. Ready-made template
 | Dual arms (left + right) | `examples/config/dual-arms.yaml` |
 | MuJoCo simulation | `examples/config/simulation.yaml` |
 
-Copy the appropriate template and adjust it to your setup:
+For a hardware setup, copy the matching template to `config.yaml`.
 
 ```bash
 # Single arm
@@ -50,18 +50,20 @@ cp examples/config/dual-arms.yaml config.yaml
 
 ### Run in simulation
 
-Install the simulation extra, generate the SSL certificates above, and launch the example directly:
+The [simulation example](examples/config/simulation.yaml) sets `sim: true` and loads two SO101 arms and two movable blocks. Remove one arm entry for single-arm mode.
 
 ```bash
 poetry install -E sim
 poetry run telerobot run -c examples/config/simulation.yaml
 ```
 
-To make simulation the default, copy the example to `config.yaml` and run `poetry run telerobot`. The top-level `sim: true` selects MuJoCo. Omit the flag or set `sim: false` for hardware. The example loads both bundled SO101 arms. Keep just `arms.left` or `arms.right` to use a single controller. Simulation creates its cameras automatically and skips serial ports and hardware calibration.
+Generate the TLS certificates above before launching. On headless Linux with EGL, prefix the launch command with `MUJOCO_GL=egl`.
 
-Open the headset page, enter AR mode and press **Connect**. Hold the matching controller’s grip to move an arm and use its joystick to operate the gripper. The **MuJoCo** panel shows the whole workspace. The Cameras panel shows the fixed `main` view and a moving wrist view for each arm. Dataset recording includes those camera views when configured.
+[Connect your headset](#connecting-the-headset), enter AR and press **Connect**. Hold the controller grip to move an arm. Use the joystick to open or close its gripper.
 
-The host needs an OpenGL rendering context. On a headless Linux machine with EGL support, launch with `MUJOCO_GL=egl poetry run telerobot run -c examples/config/simulation.yaml`.
+- **MuJoCo** shows the tabletop from behind and above. **Cameras** shows the fixed and wrist feeds.
+- **Reset** restores the starting arm poses and block positions.
+- Add a [`dataset` section](#dataset-recording-settings-optional) to record camera feeds, joint observations, and actions. New recordings use software H.264.
 
 ### Hardware port and camera settings
 At minimum, update the `port` field(s) under `arms` to match your robot's serial port, and the `index` field(s) under `cameras` to match your connected cameras.

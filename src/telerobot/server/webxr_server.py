@@ -10,7 +10,7 @@ from typing import Dict, Optional
 import cv2
 import numpy as np
 from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
-from aiortc.contrib.media import MediaPlayer
+from aiortc.contrib.media import MediaRelay
 from aiohttp import web, web_request
 from aiohttp_cors import setup as cors_setup, ResourceOptions
 import av
@@ -68,6 +68,7 @@ class WebXRServer:
         self.dataset_configured = dataset_configured
         self.app = web.Application()
         self.pcs: set = set()
+        self.relay = MediaRelay()
         self.camera_tracks: Dict[str, CameraStreamTrack] = {}
         
         # Setup CORS
@@ -83,6 +84,7 @@ class WebXRServer:
         self.app.router.add_get("/", self.index)
         self.app.router.add_post("/offer", self.offer)
         self.app.router.add_get("/cameras", self.get_cameras)
+        self.app.router.add_get("/camera-frame", self.get_camera_frame)
         self.app.router.add_get("/health", self.health_check)
         
         # Serve static files from web_ui folder (bundled in package)
@@ -138,6 +140,27 @@ class WebXRServer:
         """Return list of available cameras."""
         return web.json_response(list(self.camera_tracks.keys()))
     
+    def get_track(self, name):
+        if self.simulation_track is not None and name == self.simulation_track.camera_name:
+            return self.simulation_track
+        return self.camera_tracks.get(name)
+
+    async def get_camera_frame(self, request):
+        """Serve the latest frame to browsers that cannot play the WebRTC stream."""
+        track = self.get_track(request.query.get("camera"))
+        if track is None:
+            raise web.HTTPNotFound()
+        with track.frame_lock:
+            frame = track.current_frame
+        if frame is None:
+            return web.Response(status=204, headers={"Cache-Control": "no-store"})
+
+        success, jpeg = await asyncio.to_thread(cv2.imencode, ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if not success:
+            raise web.HTTPInternalServerError()
+        return web.Response(body=jpeg.tobytes(), content_type="image/jpeg",
+                            headers={"Cache-Control": "no-store"})
+
     async def offer(self, request):
         """Handle WebRTC offer."""
         params = await request.json()
@@ -153,16 +176,13 @@ class WebXRServer:
             self.logger.info(f"Connection state for {camera_name}: {pc.connectionState}")
             if pc.connectionState == "failed":
                 await pc.close()
-                if pc in self.pcs:
-                    self.pcs.discard(pc)
-        
-        # Add video track
-        track = self.camera_tracks.get(camera_name)
-        if self.simulation_track is not None and camera_name == self.simulation_track.camera_name:
-            track = self.simulation_track
+            if pc.connectionState == "closed":
+                self.pcs.discard(pc)
+
+        track = self.get_track(camera_name)
         if track is not None:
-            pc.addTrack(track)
-        
+            pc.addTrack(self.relay.subscribe(track, buffered=False))
+
         await pc.setRemoteDescription(offer)
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
@@ -178,6 +198,9 @@ class WebXRServer:
         # Add middleware for better request logging
         @web.middleware
         async def logging_middleware(request, handler):
+            if request.path == "/camera-frame":
+                return await handler(request)
+
             start_time = time.time()
             try:
                 self.logger.info(f"Incoming request: {request.method} {request.path} from {request.remote}")
@@ -195,7 +218,7 @@ class WebXRServer:
         # Add the middleware to the app
         self.app.middlewares.append(logging_middleware)
         
-        runner = web.AppRunner(self.app)
+        runner = web.AppRunner(self.app, access_log=None)
         await runner.setup()
         
         # Create site with or without SSL

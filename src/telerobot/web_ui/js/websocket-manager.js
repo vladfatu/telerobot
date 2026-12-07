@@ -208,10 +208,12 @@ class WebSocketManager {
 
       this.actionLocked = true;
       this.currentAction = action;
+      this.sendControllerData();
       console.log(`🎬 Action triggered: ${action}`);
       
       setTimeout(() => {
         this.currentAction = 'none';
+        this.sendControllerData();
         this.actionLocked = false;
         console.log(`🎬 Action complete: ${action}`);
         resolve();

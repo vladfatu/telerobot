@@ -159,6 +159,7 @@ def main():
 
     log_message(logger, "Starting teleop loop. Connect your VR headset to teleoperate the robot...")
     loop_count = 0
+    reset_active = False
 
     try:
         while True:
@@ -177,8 +178,14 @@ def main():
             else:
                 action_str = vr_obs.get('action', 'none')
 
-                if action_str == 'reset' and not controller.has_initial_position:
-                    controller.reset()
+                # The headset repeats the action until the button timer expires.
+                reset_requested = action_str == 'reset'
+                reset_started = reset_requested and not reset_active
+                reset_active = reset_requested
+
+                if reset_requested:
+                    if reset_started and (cfg.sim or not controller.has_initial_position):
+                        controller.reset()
                 elif action_str == 'start_episode' and not recording:
                     # Begin a new recording episode (no-op if already recording)
                     log_message(logger, f"🔴 Recording episode {dataset.num_episodes if dataset else '?'}...")

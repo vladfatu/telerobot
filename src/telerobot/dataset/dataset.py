@@ -39,9 +39,9 @@ def setup_dataset(robot, cfg, logger) -> LeRobotDataset | None:
         ),
     )
 
-    # Streaming encoding is always enabled with auto HW-accelerated codec (VideoToolbox on
-    # macOS, NVENC on Linux with Nvidia, etc.) for near-instant save_episode() calls.
-    VCODEC = "auto"
+    # LeRobot's auto detection checks whether FFmpeg lists an encoder, even
+    # when opening it would fail because its driver or device is unavailable.
+    vcodec = "h264"
 
     dataset_root = Path(cfg.dataset.root) if cfg.dataset.root is not None else HF_LEROBOT_HOME / cfg.dataset.repo_id
     info_path = dataset_root / "meta" / "info.json"
@@ -56,11 +56,29 @@ def setup_dataset(robot, cfg, logger) -> LeRobotDataset | None:
         if info.get("total_frames", 0) == 0:
             shutil.rmtree(dataset_root)
             dataset_exists = False
+        else:
+            # Consecutive episodes can share a video file, so preserve the
+            # existing bitstream format when switching to a software encoder.
+            codecs = {
+                (feature.get("info") or {}).get("video.codec")
+                for feature in info.get("features", {}).values()
+                if feature["dtype"] == "video"
+            }
+            codecs.discard(None)
+            software_codecs = {"h264": "h264", "hevc": "hevc", "av1": "libsvtav1"}
+            if codecs:
+                codec, *other_codecs = sorted(codecs)
+                if other_codecs or codec not in software_codecs:
+                    raise ValueError(
+                        f"Cannot append with a single software encoder to dataset codecs: {sorted(codecs)}"
+                    )
+                vcodec = software_codecs[codec]
 
     if dataset_exists:
-        dataset = LeRobotDataset(
+        dataset = LeRobotDataset.resume(
             repo_id=cfg.dataset.repo_id,
-            root=cfg.dataset.root,
+            root=dataset_root,
+            vcodec=vcodec,
             streaming_encoding=True,
         )
         log_message(logger, f"📂 Resuming existing dataset: {cfg.dataset.repo_id} ({dataset.num_episodes} episodes so far)")
@@ -68,15 +86,15 @@ def setup_dataset(robot, cfg, logger) -> LeRobotDataset | None:
         dataset = LeRobotDataset.create(
             repo_id=cfg.dataset.repo_id,
             fps=cfg.fps,
-            root=cfg.dataset.root,
+            root=dataset_root,
             robot_type=robot.name,
             features=dataset_features,
             use_videos=True,
-            vcodec=VCODEC,
+            vcodec=vcodec,
             streaming_encoding=True,
         )
         log_message(logger, f"📁 Dataset recording enabled: {cfg.dataset.repo_id}")
-    log_message(logger, f"🎬 Streaming video encoding active (vcodec={VCODEC})")
+    log_message(logger, f"🎬 Streaming video encoding active (vcodec={vcodec})")
     return dataset
 
 

@@ -143,15 +143,7 @@ AFRAME.registerComponent('video-panel', {
 
     this.videoStreams.push(streamData);
 
-    // Create hidden video element
-    const videoEl = document.createElement('video');
-    videoEl.id = `video-stream-${this.el.id}-${index}`;
-    videoEl.setAttribute('playsinline', '');
-    videoEl.setAttribute('autoplay', '');
-    videoEl.muted = true;
-    videoEl.style.display = 'none';
-    document.body.appendChild(videoEl);
-    streamData.videoEl = videoEl;
+    streamData.lifetime = new AbortController();
 
     // Create placeholder text
     const textEl = document.createElement('a-text');
@@ -170,31 +162,86 @@ AFRAME.registerComponent('video-panel', {
   },
 
   connectToStream: async function(streamData) {
-    const connected = await WebRTCManager.connectToCamera(streamData.cameraName, streamData.videoEl);
+    const { signal } = streamData.lifetime;
+    if (!/OculusBrowser\//.test(navigator.userAgent)) {
+      const video = document.createElement('video');
+      video.id = `video-stream-${this.el.id}-${streamData.index}`;
+      video.playsInline = true;
+      video.autoplay = true;
+      video.muted = true;
+      document.querySelector('a-assets').appendChild(video);
+      streamData.videoEl = video;
 
-    if (connected) {
-      streamData.videoEl.addEventListener('loadeddata', () => {
-        this.onStreamReady(streamData);
+      const rtc = new AbortController();
+      signal.addEventListener('abort', () => rtc.abort(), { once: true });
+      const timeout = setTimeout(() => rtc.abort(), 12000);
+      const playing = new Promise(resolve => {
+        video.addEventListener('playing', () => resolve(true), { once: true, signal: rtc.signal });
+        rtc.signal.addEventListener('abort', () => resolve(false), { once: true });
       });
+      const connected = await WebRTCManager.connectToCamera(streamData.cameraName, video, rtc.signal);
+      const ready = connected && await playing;
+      clearTimeout(timeout);
+      if (ready && !signal.aborted) {
+        streamData.width = video.videoWidth;
+        streamData.height = video.videoHeight;
+        this.onStreamReady(streamData);
+        return;
+      }
+      rtc.abort();
+      WebRTCManager.disconnect(streamData.cameraName);
+      video.srcObject = null;
+      video.remove();
+      streamData.videoEl = null;
+    }
 
-      // Backup timeout
-      setTimeout(() => {
-        if (!streamData.ready) {
-          this.onStreamReady(streamData);
+    if (!signal.aborted) {
+      this.loadCameraFrames(streamData, signal);
+    }
+  },
+
+  loadCameraFrames: async function(stream, signal) {
+    const url = `/camera-frame?camera=${encodeURIComponent(stream.cameraName)}`;
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    stream.texture = new THREE.CanvasTexture(canvas);
+    stream.texture.colorSpace = THREE.SRGBColorSpace;
+
+    while (!signal.aborted) {
+      let delay = 80;
+      try {
+        const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]) });
+        if (response.status === 204) {
+          delay = 500;
+        } else {
+          if (!response.ok) throw new Error(`Camera frame returned HTTP ${response.status}`);
+          const bitmap = await createImageBitmap(await response.blob());
+          if (!signal.aborted) {
+            if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+              canvas.width = bitmap.width;
+              canvas.height = bitmap.height;
+            }
+            context.drawImage(bitmap, 0, 0);
+            stream.texture.needsUpdate = true;
+            stream.width = bitmap.width;
+            stream.height = bitmap.height;
+            this.onStreamReady(stream);
+          }
+          bitmap.close();
         }
-      }, 3000);
-    } else {
-      streamData.textEl.setAttribute('value', `${streamData.cameraName}\nFailed to connect`);
+      } catch (error) {
+        if (signal.aborted) return;
+        console.warn(`Could not load ${stream.cameraName} frame:`, error);
+        stream.textEl.setAttribute('value', `${stream.cameraName}\nWaiting for camera frames…`);
+        delay = 1000;
+      }
+      if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, delay));
     }
   },
 
   onStreamReady: function(streamData) {
     if (streamData.ready) return;
     streamData.ready = true;
-
-    // Get video dimensions
-    streamData.width = streamData.videoEl.videoWidth || 640;
-    streamData.height = streamData.videoEl.videoHeight || 480;
 
     console.log(`Stream ${streamData.index} (${streamData.cameraName}) ready: ${streamData.width}x${streamData.height}`);
 
@@ -342,24 +389,21 @@ AFRAME.registerComponent('video-panel', {
       stream.textEl.parentNode.removeChild(stream.textEl);
     }
 
-    // Create A-Frame asset for the video
-    const assets = document.querySelector('a-assets') || this.createAssets();
-
-    const assetVideo = document.createElement('video');
-    assetVideo.id = `asset-video-stream-${this.el.id}-${stream.index}`;
-    assetVideo.srcObject = stream.videoEl.srcObject;
-    assetVideo.setAttribute('playsinline', '');
-    assetVideo.setAttribute('autoplay', '');
-    assetVideo.muted = true;
-    assets.appendChild(assetVideo);
-    assetVideo.play().catch(e => console.log('Asset video play error:', e));
-
     // Create video plane
     const planeEl = document.createElement('a-plane');
     planeEl.setAttribute('position', `${x} ${y} 0.026`);
     planeEl.setAttribute('width', width);
     planeEl.setAttribute('height', height);
-    planeEl.setAttribute('material', `shader: flat; src: #${assetVideo.id}; side: front`);
+    planeEl.setAttribute('material', 'shader', 'flat');
+    if (stream.videoEl) {
+      planeEl.setAttribute('material', 'src', `#${stream.videoEl.id}`);
+    } else {
+      planeEl.addEventListener('loaded', () => {
+        const material = planeEl.getObject3D('mesh').material;
+        material.map = stream.texture;
+        material.needsUpdate = true;
+      }, { once: true });
+    }
     this.panel.appendChild(planeEl);
     stream.planeEl = planeEl;
 
@@ -392,21 +436,19 @@ AFRAME.registerComponent('video-panel', {
     console.log(`Created video plane for ${stream.cameraName} at (${x.toFixed(2)}, ${y.toFixed(2)}) size ${width.toFixed(2)}x${height.toFixed(2)}`);
   },
 
-  createAssets: function() {
-    const assets = document.createElement('a-assets');
-    this.el.sceneEl.insertBefore(assets, this.el.sceneEl.firstChild);
-    return assets;
-  },
-
   /**
    * Remove all panels
    */
   clearPanels: function() {
-    // Clean up video elements
+    // Stop playback and release each stream’s resources
     this.videoStreams.forEach(stream => {
-      if (stream.videoEl && stream.videoEl.parentNode) {
-        stream.videoEl.parentNode.removeChild(stream.videoEl);
+      stream.lifetime.abort();
+      WebRTCManager.disconnect(stream.cameraName);
+      if (stream.videoEl) {
+        stream.videoEl.srcObject = null;
+        stream.videoEl.remove();
       }
+      stream.texture?.dispose();
     });
     this.videoStreams = [];
     this.streamsReady = 0;

@@ -38,6 +38,13 @@ class Controller(ABC):
             gripper_speed_factor=arm_cfg.gripper_speed_factor,
         )
 
+    def _process_action(self, processor, controller_obs, observation, side):
+        if self.cfg.sim:
+            # Keep gripping when the joystick returns to neutral. Using the
+            # measured angle as the target would remove pressure on the block.
+            observation = {**observation, "gripper.pos": self.robot.arms[side].gripper_target}
+        return processor((controller_obs, observation))
+
     @abstractmethod
     def _build_processors(self) -> None:
         """Create VR-to-arm processor pipelines."""
@@ -79,12 +86,17 @@ class SingleController(Controller):
         )
 
     def capture_initial_observations(self) -> None:
-        self.initial_obs = self.robot.get_observation()
+        if not self.cfg.sim:
+            self.initial_obs = self.robot.get_observation()
 
     def reset(self) -> None:
         print("Resetting robot to initial position...")
-        self.robot.send_action(self.initial_obs)
-        self._build_processors()
+        if self.cfg.sim:
+            self.robot.reset()
+            self.processor.reset()
+        else:
+            self.robot.send_action(self.initial_obs)
+            self._build_processors()
         self.has_initial_position = True
 
     def get_arm_observations(self) -> dict[str, RobotObservation]:
@@ -100,7 +112,7 @@ class SingleController(Controller):
             # print(f"{self.arm_name.capitalize()} controller not enabled.")
 
         obs = self.robot.get_observation()
-        joint_action = self.processor((controller_obs, obs))
+        joint_action = self._process_action(self.processor, controller_obs, obs, self.arm_name)
         self.robot.send_action(joint_action)
         return obs, joint_action
 
@@ -125,14 +137,20 @@ class BiController(Controller):
         }
 
     def capture_initial_observations(self) -> None:
-        self.initial_left_obs = self.robot.left_arm.get_observation()
-        self.initial_right_obs = self.robot.right_arm.get_observation()
+        if not self.cfg.sim:
+            self.initial_left_obs = self.robot.left_arm.get_observation()
+            self.initial_right_obs = self.robot.right_arm.get_observation()
 
     def reset(self) -> None:
         print("Resetting robot to initial position...")
-        self.robot.right_arm.send_action(self.initial_right_obs)
-        self.robot.left_arm.send_action(self.initial_left_obs)
-        self._build_processors()
+        if self.cfg.sim:
+            self.robot.reset()
+            for processor in self.processors.values():
+                processor.reset()
+        else:
+            self.robot.right_arm.send_action(self.initial_right_obs)
+            self.robot.left_arm.send_action(self.initial_left_obs)
+            self._build_processors()
         self.has_initial_position = True
 
     def get_arm_observations(self) -> dict[str, RobotObservation]:
@@ -152,11 +170,11 @@ class BiController(Controller):
             if controller_obs["enabled"]:
                 self.has_initial_position = False
                 print(f"{side.capitalize()} Arm VR Position: {controller_obs['pos']}")
-            else:
-                print(f"{side.capitalize()} controller not enabled.")
+            # else:
+                # print(f"{side.capitalize()} controller not enabled.")
 
             obs = arm.get_observation()
-            joint_action = self.processors[side]((controller_obs, obs))
+            joint_action = self._process_action(self.processors[side], controller_obs, obs, side)
             arm.send_action(joint_action)
 
             combined_obs.update({f"{side}_{k}": v for k, v in obs.items()})
