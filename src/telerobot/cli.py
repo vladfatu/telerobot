@@ -12,6 +12,11 @@ from telerobot.dataset import setup_dataset, end_active_episode, record_step, fi
 from telerobot.logger import get_logger, log_message, maybe_log_loop_timing
 from telerobot.server import setup_webxr_server, setup_websocket_server
 
+
+def run_eval(args, logger):
+    from telerobot.evaluation.eval import run_eval as _run_eval
+    _run_eval(args, logger)
+
 # Resolve default config path relative to the project root (two levels up from this file)
 DEFAULT_CONFIG_PATH = str(Path(__file__).parent.parent.parent / "config.yaml")
 
@@ -49,6 +54,56 @@ def main():
         help="Push the updated dataset to the Hugging Face Hub after deletion",
     )
 
+    # --- eval ---
+    eval_parser = subparsers.add_parser("eval", help="Evaluate a trained policy on the real robot")
+    eval_parser.add_argument(
+        "--policy", required=True,
+        help="Path to a local policy directory or Hugging Face repo ID (e.g. 'user/my-act-policy')",
+    )
+    eval_parser.add_argument(
+        "-c", "--config",
+        default=DEFAULT_CONFIG_PATH,
+        help=f"Path to YAML config file (default: {DEFAULT_CONFIG_PATH})",
+    )
+    eval_parser.add_argument(
+        "--n-episodes", type=int, default=1,
+        help="Number of evaluation episodes to run (default: 1)",
+    )
+    eval_parser.add_argument(
+        "--episode-time-s", type=float, default=None,
+        help="Duration of each episode in seconds (default: run until Ctrl-C; required when --n-episodes > 1)",
+    )
+    eval_parser.add_argument(
+        "--task", default=None,
+        help="Optional task description string passed to the policy (used by language-conditioned policies)",
+    )
+    eval_parser.add_argument(
+        "--device", default=None,
+        help="Device override for inference, e.g. 'cpu', 'cuda', or 'mps' (defaults to the policy's saved device)",
+    )
+    eval_parser.add_argument(
+        "--fps", type=int, default=None,
+        help="Override the action execution rate in Hz (defaults to the robot config's fps)",
+    )
+    eval_parser.add_argument(
+        "--rtc", action="store_true", default=False,
+        help="Enable Real-Time Chunking (RTC) for flow-matching policies such as SmolVLA, Pi0, Pi0.5",
+    )
+    # RTC options (requires --rtc)
+    eval_parser.add_argument(
+        "--rtc-execution-horizon", type=int, default=10,
+        help="RTC: number of steps to blend with the previous chunk (default: 10)",
+    )
+    eval_parser.add_argument(
+        "--rtc-guidance-weight", type=float, default=10.0,
+        help="RTC: guidance weight for consistency enforcement (default: 10.0)",
+    )
+    eval_parser.add_argument(
+        "--rtc-schedule", default="exp",
+        choices=["linear", "exp", "ones", "zeros"],
+        help="RTC: prefix attention schedule (default: exp)",
+    )
+
     args = parser.parse_args()
 
     # Default to "run" when no subcommand is given (backward-compatible)
@@ -67,6 +122,12 @@ def main():
             push_to_hub=args.push_to_hub,
             logger=logger,
         )
+        return
+
+    if args.command == "eval":
+        if args.n_episodes > 1 and args.episode_time_s is None:
+            parser.error("--episode-time-s is required when --n-episodes > 1")
+        run_eval(args, logger)
         return
 
     # --- run command ---
@@ -131,6 +192,10 @@ def main():
                 elif action_str == 'save_dataset' and not finalized_dataset:
                     # Finalize and save the entire dataset
                     finalize_dataset(dataset, push_to_hub, logger)
+                    # Re-initialize the dataset so the same object can accept new episodes.
+                    # Without this, dataset._is_finalized=True causes the next finalize()
+                    # to be a no-op, silently dropping all subsequently-recorded frames.
+                    dataset = setup_dataset(duo_robot, cfg, logger)
                     recording = False
                     finalized_dataset = True
                 else:
@@ -173,7 +238,9 @@ def main():
     finally:
         if cfg.sim:
             duo_robot.disconnect()
-        finalize_dataset(dataset, push_to_hub, logger)
+        # Skip pushing to Hub if save_dataset already did it and no new episodes
+        # were recorded since then (finalized_dataset=True means no start_episode fired).
+        finalize_dataset(dataset, push_to_hub and not finalized_dataset, logger)
 
 
 if __name__ == "__main__":

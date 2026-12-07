@@ -4,12 +4,14 @@ from pathlib import Path
 
 from lerobot.datasets.dataset_tools import delete_episodes
 from lerobot.datasets.image_writer import safe_stop_image_writer
-from lerobot.datasets.lerobot_dataset import HF_LEROBOT_HOME, LeRobotDataset
+from lerobot.datasets.lerobot_dataset import LeRobotDataset
+from lerobot.utils.constants import HF_LEROBOT_HOME
 from lerobot.datasets.pipeline_features import (
     aggregate_pipeline_dataset_features,
     create_initial_features,
 )
-from lerobot.datasets.utils import build_dataset_frame, combine_feature_dicts, ACTION, OBS_STR
+from lerobot.datasets.feature_utils import build_dataset_frame, combine_feature_dicts
+from lerobot.utils.constants import ACTION, OBS_STR
 from lerobot.processor import make_default_processors
 
 from telerobot.logger import log_message
@@ -84,9 +86,7 @@ def end_active_episode(
 ) -> None:
     """Save and close the current episode if recording is active."""
     if dataset is not None:
-        episode_buffer = getattr(dataset, "episode_buffer", None)
-        frame_indices = episode_buffer.get("frame_index", []) if isinstance(episode_buffer, dict) else []
-        if not frame_indices:
+        if not dataset.has_pending_frames():
             log_message(logger, "⚠️ No frames recorded, skipping empty episode.")
             return
         dataset.save_episode()
