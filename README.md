@@ -135,9 +135,64 @@ https://github.com/user-attachments/assets/31be1a9b-55e2-443f-bd87-ab5510739faa
 
 
 ## Deleting Episodes
-To delete an episode, run the following command with the list of episodes you want to delete(you need to be logged in for --push-to-hub to work):
+To delete an episode, run the following command with the list of episodes you want to delete (you need to be logged in for `--push-to-hub` to work):
 
 ```bash
-poetry run telerobot delete-episodes --repo-id <YOUR_HF_USERNAME>/vr_test_single_arm> --episodes "[0, 2, 5]" --push-to-hub
+poetry run telerobot delete-episodes --repo-id <YOUR_HF_USERNAME>/vr_test_single_arm --episodes "[0, 2, 5]" --push-to-hub
 ```
+
+## Evaluating a Trained Policy
+To run a trained policy on the real robot, use the `eval` command. The policy can be a local directory or a Hugging Face Hub repo ID:
+
+```bash
+# From a local training output directory
+poetry run telerobot eval --policy outputs/train/act_your_dataset
+
+# From the Hugging Face Hub
+poetry run telerobot eval --policy <YOUR_HF_USERNAME>/my-act-policy
+```
+
+Run multiple episodes in sequence with `--n-episodes`. Each episode needs a fixed length set with `--episode-time-s`. Between episodes you are asked to reset the scene and press Enter:
+
+```bash
+poetry run telerobot eval --policy <YOUR_HF_USERNAME>/my-act-policy --n-episodes 5 --episode-time-s 30
+```
+
+For language-conditioned policies (e.g. pi0, SmolVLA), pass a task description with `--task`:
+
+```bash
+poetry run telerobot eval --policy <YOUR_HF_USERNAME>/my-policy --task "pick up the cube and place it in the bin"
+```
+
+Use a custom robot config with `-c` and override the inference device with `--device`:
+
+```bash
+poetry run telerobot eval --policy <YOUR_HF_USERNAME>/my-act-policy -c path/to/config.yaml --device cpu
+```
+
+### Real-Time Chunking (RTC)
+
+For flow-matching policies (SmolVLA, Pi0, Pi0.5) add `--rtc` to enable Real-Time Chunking. RTC runs the next chunk inference in the background while the robot executes the current one, blending the chunks smoothly to eliminate pauses and jerky transitions.
+
+```bash
+poetry run telerobot eval --policy <YOUR_HF_USERNAME>/my-smolvla-policy --rtc
+```
+
+Tune RTC behaviour with optional flags:
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--rtc-execution-horizon` | `10` | Steps of the previous chunk to blend with (higher = smoother, less reactive) |
+| `--rtc-guidance-weight` | `10.0` | Consistency strength — lower values allow more reactivity |
+| `--rtc-schedule` | `exp` | Blend schedule: `linear`, `exp`, `ones`, `zeros` |
+
+```bash
+poetry run telerobot eval --policy <YOUR_HF_USERNAME>/my-smolvla-policy \
+  --rtc \
+  --rtc-execution-horizon 8 \
+  --rtc-guidance-weight 5.0 \
+  --rtc-schedule exp
+```
+
+Press `Ctrl-C` at any time to stop the evaluation.
 

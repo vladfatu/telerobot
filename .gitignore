@@ -209,3 +209,7 @@ __marimo__/
 
 # Local robot configuration (machine-specific, not committed to repo)
 config.yaml
+
+# Training outputs (checkpoints, wandb logs)
+outputs/
+wandb/
