@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from lerobot.configs.types import FeatureType, PipelineFeatureType, PolicyFeature
 from lerobot.model.kinematics import RobotKinematics
@@ -24,7 +24,7 @@ from lerobot.utils.rotation import Rotation
 from telerobot.controller.motion import MotionLimiter
 
 
-@ProcessorStepRegistry.register("map_phone_action_to_robot_action")
+@ProcessorStepRegistry.register("map_vr_action_to_robot_action")
 @dataclass
 class MapVRActionToRobotAction(RobotActionProcessorStep):
     """
@@ -36,8 +36,6 @@ class MapVRActionToRobotAction(RobotActionProcessorStep):
     necessary axis inversions and swaps. It uses the joystick input to
     generate a gripper command.
     """
-
-    _enabled_prev: bool = field(default=False, init=False, repr=False)
 
     def action(self, action: RobotAction) -> RobotAction:
         """
@@ -63,11 +61,6 @@ class MapVRActionToRobotAction(RobotActionProcessorStep):
 
         rot = Rotation.from_quat(rot)
         rotvec = rot.as_rotvec()  # Absolute orientation as rotvec
-
-        # TODO remove
-        # enabled = True
-        # pos = [0.0, 0.0, 0.0]
-        # rotvec = [0.0, 0.0, 0.0]
 
         gripper_vel = joystickX
 
@@ -105,6 +98,22 @@ class MapVRActionToRobotAction(RobotActionProcessorStep):
         return features
 
 
+class ToolFrameReferenceAndDelta(EEReferenceAndDelta):
+    """Keep wrist rotations relative to the gripper pose latched on grip."""
+
+    def action(self, action: RobotAction) -> RobotAction:
+        target = super().action(action)
+        if self.reference_ee_pose is not None:
+            # LeRobot 0.7 composes delta @ reference in world coordinates.
+            # Convert that result to reference @ delta, including on release.
+            reference = self.reference_ee_pose[:3, :3]
+            keys = ("ee.wx", "ee.wy", "ee.wz")
+            world = Rotation.from_rotvec([target[k] for k in keys]).as_matrix()
+            local = Rotation.from_matrix(reference @ world @ reference.T)
+            target.update(zip(keys, local.as_rotvec().tolist(), strict=True))
+        return target
+
+
 def build_vr_to_arm_processor(
     motor_names: list[str],
     kinematics_solver: RobotKinematics,
@@ -118,7 +127,7 @@ def build_vr_to_arm_processor(
     return RobotProcessorPipeline[tuple[RobotAction, RobotObservation], RobotAction](
         steps=[
             MapVRActionToRobotAction(),
-            EEReferenceAndDelta(
+            ToolFrameReferenceAndDelta(
                 kinematics=kinematics_solver,
                 end_effector_step_sizes=end_effector_step_sizes,
                 motor_names=motor_names,

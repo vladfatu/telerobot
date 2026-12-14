@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from lerobot.utils.robot_utils import precise_sleep
-from lerobot.utils.visualization_utils import init_rerun, log_rerun_data  # noqa: F401 (imported conditionally)
+from lerobot.utils.rerun_visualization import init_rerun, log_rerun_data
 
 from telerobot.config import load_robot
 from telerobot.controller import build_controller
