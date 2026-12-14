@@ -1,22 +1,21 @@
 """Kinematics solvers for supported robot arm types."""
 
 import os
+
 from lerobot.model.kinematics import RobotKinematics
 
-from telerobot import PACKAGE_DIR
+from telerobot.config import ArmConfig
 
 
-class SORobotKinematics(RobotKinematics):
-    """Kinematics solver for SO-ARM101 robots.
+class ArmKinematics(RobotKinematics):
+    """Regularized IK for a URDF with a fixed gripper_frame_link target."""
 
-    Loads the SO101 URDF and applies L2 regularization to prevent
-    singularity-induced oscillation at full extension.
+    def __init__(self, cfg: ArmConfig, motor_names: list[str]):
+        # A reBot gripper reports percent travel, not a rotational joint angle.
+        joints = motor_names.copy()
+        if cfg.type == "rebot":
+            joints.remove("gripper")
 
-    NOTE: It is highly recommended to use the urdf in the SO-ARM100 repo:
-    https://github.com/TheRobotStudio/SO-ARM100/blob/main/Simulation/SO101/so101_new_calib.urdf
-    """
-
-    def __init__(self, motor_names: list[str], regularization: float = 1e-3):
         # Suppress output during placo init to hide self-collision warnings.
         # placo's C++ layer writes directly to fd 1/2, bypassing Python's sys.stdout/stderr,
         # so we must redirect at the OS file-descriptor level.
@@ -28,9 +27,9 @@ class SORobotKinematics(RobotKinematics):
                 os.dup2(devnull_fd, 1)
                 os.dup2(devnull_fd, 2)
                 super().__init__(
-                    urdf_path=str(PACKAGE_DIR / "simulation" / "SO101" / "so101_new_calib.urdf"),
+                    urdf_path=str(cfg.urdf_path),
                     target_frame_name="gripper_frame_link",
-                    joint_names=motor_names,
+                    joint_names=joints,
                 )
             finally:
                 os.dup2(saved_stdout_fd, 1)
@@ -40,37 +39,4 @@ class SORobotKinematics(RobotKinematics):
         # Regularization prevents singularity-induced oscillation at full extension.
         # The L2 penalty on ||dq||² keeps the QP well-conditioned so the solver
         # returns a stable, unique solution near workspace boundaries.
-        self.solver.add_regularization_task(regularization)
-
-
-_KINEMATICS_REGISTRY: dict[str, type[RobotKinematics]] = {
-    "so101": SORobotKinematics,
-    "so100": SORobotKinematics,
-}
-
-
-def build_kinematics(
-    arm_type: str,
-    motor_names: list[str],
-    regularization: float = 1e-3,
-) -> RobotKinematics:
-    """Build a kinematics solver for the given arm type.
-
-    Args:
-        arm_type: The robot arm type (e.g. "so100").
-        motor_names: Joint/motor names for the kinematic chain.
-        regularization: L2 regularization weight for the IK solver.
-
-    Returns:
-        A configured RobotKinematics instance.
-
-    Raises:
-        ValueError: If the arm type is not recognised.
-    """
-    kinematics_cls = _KINEMATICS_REGISTRY.get(arm_type)
-    if kinematics_cls is None:
-        raise ValueError(
-            f"Unknown arm type '{arm_type}'. "
-            f"Supported types: {', '.join(_KINEMATICS_REGISTRY)}"
-        )
-    return kinematics_cls(motor_names, regularization=regularization)
+        self.solver.add_regularization_task(cfg.regularization)

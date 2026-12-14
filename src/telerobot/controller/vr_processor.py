@@ -21,6 +21,8 @@ from lerobot.robots.so_follower.robot_kinematic_processor import (
 )
 from lerobot.utils.rotation import Rotation
 
+from telerobot.controller.motion import MotionLimiter
+
 
 @ProcessorStepRegistry.register("map_phone_action_to_robot_action")
 @dataclass
@@ -110,6 +112,7 @@ def build_vr_to_arm_processor(
     end_effector_bounds: dict[str, list[float]],
     max_ee_step_m: float,
     gripper_speed_factor: float,
+    limiter: MotionLimiter | None = None,
 ) -> RobotProcessorPipeline[tuple[RobotAction, RobotObservation], RobotAction]:
     """Build pipeline to convert VR action to ee pose action to joint action."""
     return RobotProcessorPipeline[tuple[RobotAction, RobotObservation], RobotAction](
@@ -121,7 +124,7 @@ def build_vr_to_arm_processor(
                 motor_names=motor_names,
                 use_latched_reference=True,
             ),
-            EEBoundsAndSafety(
+            limiter if limiter is not None else EEBoundsAndSafety(
                 end_effector_bounds=end_effector_bounds,
                 max_ee_step_m=max_ee_step_m,
             ),

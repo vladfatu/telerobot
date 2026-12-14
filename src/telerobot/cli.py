@@ -24,7 +24,7 @@ DEFAULT_CONFIG_PATH = str(Path(__file__).parent.parent.parent / "config.yaml")
 def main():
     logger = get_logger()
 
-    parser = argparse.ArgumentParser(description="Telerobot — VR teleoperation for SO-ARM101")
+    parser = argparse.ArgumentParser(description="Telerobot — VR teleoperation for SO-ARM101 and simulated reBot arms")
     subparsers = parser.add_subparsers(dest="command")
 
     # --- run (default) ---

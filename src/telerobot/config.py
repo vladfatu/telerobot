@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -13,6 +14,8 @@ from lerobot.robots.so_follower import SOFollower
 from lerobot.robots.so_follower.config_so_follower import SOFollowerConfig, SOFollowerRobotConfig
 from lerobot.robots.bi_so_follower.config_bi_so_follower import BiSOFollowerConfig
 from lerobot.robots.bi_so_follower.bi_so_follower import BiSOFollower
+
+from telerobot import PACKAGE_DIR
 
 
 if TYPE_CHECKING:
@@ -42,6 +45,22 @@ class ArmConfig:
     max_ee_step_m: float = 0.20
     gripper_speed_factor: float = 20.0
     cameras: list[str] = field(default_factory=list)
+    variant: str | None = None
+    gripper: str | None = None
+    max_ee_speed_m_s: float | None = None
+    max_joint_speed_deg_s: float | None = None
+
+    @property
+    def speed_limited(self) -> bool:
+        return self.max_ee_speed_m_s is not None or self.max_joint_speed_deg_s is not None
+
+    @property
+    def urdf_path(self) -> Path:
+        """Use the same mechanical model for simulation and VR kinematics."""
+        models = PACKAGE_DIR / "simulation"
+        if self.type == "rebot":
+            return models / "ReBot" / f"{self.variant}.urdf"
+        return models / "SO101" / "so101_new_calib.urdf"
 
 
 @dataclass
@@ -93,6 +112,10 @@ def load_config(path: str | Path) -> RobotConfig:
         raise ValueError("sim must be a YAML boolean (true or false)")
     if sim and (not raw.get("arms") or set(raw["arms"]) - {"left", "right"}):
         raise ValueError("Simulation requires a left arm, a right arm, or both")
+    robot_section = raw.get("robot", {})
+    fps = robot_section.get("fps", 30)
+    if type(fps) is not int or fps <= 0:
+        raise ValueError("robot.fps must be a positive integer")
 
     # Parse cameras
     cameras: dict[str, CameraConfig] = {}
@@ -114,19 +137,44 @@ def load_config(path: str | Path) -> RobotConfig:
                 raise ValueError(
                     f"Arm '{name}' references camera '{cam_name}' which is not defined in cameras section."
                 )
-        if sim and (arm["type"] not in {"so100", "so101"} or not arm.get("use_degrees", True)):
-            raise ValueError("Simulation uses the SO101 model and requires use_degrees: true")
+        arm_type = arm["type"]
+        if sim and arm.get("use_degrees", True) is not True:
+            raise ValueError("Simulation requires use_degrees: true")
+        if arm_type == "rebot":
+            if not sim:
+                raise ValueError("reBot is only supported with sim: true")
+            if arm.get("variant") not in ("rs", "dm"):
+                raise ValueError(f"Arm '{name}' requires a reBot variant of rs or dm")
+            if arm.get("gripper", "standard") not in ("standard", "soft"):
+                raise ValueError(f"Arm '{name}' requires a reBot gripper of standard or soft")
+        elif arm_type not in ("so100", "so101"):
+            raise ValueError(f"Unknown arm type '{arm_type}' for '{name}'")
+        elif "variant" in arm or "gripper" in arm:
+            raise ValueError("variant and gripper are only supported for reBot arms")
+
+        for key in ("max_ee_speed_m_s", "max_joint_speed_deg_s", "max_ee_step_m"):
+            if key in arm:
+                value = arm[key]
+                if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+                    raise ValueError(f"Arm '{name}' requires a positive finite number for {key}")
+
         arms[name] = ArmConfig(
-            type=arm["type"],
+            type=arm_type,
+            variant=arm.get("variant"),
+            gripper=arm.get("gripper", "standard") if arm_type == "rebot" else None,
             port=None if sim else arm["port"],
             use_degrees=arm.get("use_degrees", True),
             regularization=arm.get("regularization", 1e-3),
             end_effector_step_sizes=arm.get("end_effector_step_sizes", {"x": 0.5, "y": 0.5, "z": 0.5}),
             end_effector_bounds=arm.get("end_effector_bounds", {"min": [-1.0, -1.0, -1.0], "max": [1.0, 1.0, 1.0]}),
             max_ee_step_m=arm.get("max_ee_step_m", 0.20),
+            max_ee_speed_m_s=arm.get("max_ee_speed_m_s"),
+            max_joint_speed_deg_s=arm.get("max_joint_speed_deg_s"),
             gripper_speed_factor=arm.get("gripper_speed_factor", 20.0),
             cameras=arm_cameras,
         )
+        if arms[name].speed_limited and arms[name].use_degrees is not True:
+            raise ValueError(f"Arm '{name}' speed limits require use_degrees: true")
 
     # Parse dataset config (optional)
     dataset_cfg: DatasetConfig | None = None
@@ -143,10 +191,9 @@ def load_config(path: str | Path) -> RobotConfig:
             push_to_hub=dataset_section.get("push_to_hub", False),
         )
 
-    robot_section = raw.get("robot", {})
     return RobotConfig(
         id=robot_section.get("id", "duo_robot"),
-        fps=robot_section.get("fps", 30),
+        fps=fps,
         cameras=cameras,
         arms=arms,
         sim=sim,
@@ -158,7 +205,7 @@ def load_config(path: str | Path) -> RobotConfig:
 def load_robot(path: str | Path) -> tuple[Robot | SimRobot, RobotConfig]:
     """Load config and build a ready-to-use robot.
 
-    In simulation mode, builds a MuJoCo robot from the bundled SO101 assets.
+    In simulation mode, builds a MuJoCo robot from the selected arm models.
     In hardware mode, returns a BiSOFollower when the config defines two arms ("left" and "right"),
     or a single SOFollower when only one arm is defined.
 

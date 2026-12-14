@@ -1,6 +1,6 @@
 # TeLeRobot
 
-Use a Meta Quest headset to teleoperate physical SO-ARM101 arms or their MuJoCo simulation.
+Use a Meta Quest headset to teleoperate physical SO-ARM101 arms or simulate SO-ARM101 and Seeed Studio reBot B601 arms in MuJoCo.
 
 https://github.com/user-attachments/assets/666a8bd1-4923-46d0-863d-0c314d126301
 
@@ -36,7 +36,8 @@ Telerobot reads `config.yaml` by default. You can also pass a YAML file with `te
 |---|---|
 | Single arm | `examples/config/single-arm.yaml` |
 | Dual arms (left + right) | `examples/config/dual-arms.yaml` |
-| MuJoCo simulation | `examples/config/simulation.yaml` |
+| SO101 simulation | `examples/config/simulation.yaml` |
+| reBot B601 simulation | `examples/config/rebot.yaml` |
 
 For a hardware setup, copy the matching template to `config.yaml`.
 
@@ -57,6 +58,20 @@ poetry install -E sim
 poetry run telerobot run -c examples/config/simulation.yaml
 ```
 
+The [reBot example](examples/config/rebot.yaml) puts a B601-RS with the standard gripper on the right controller and a B601-DM with the soft gripper on the left. To try just the RS, remove the `left` entry.
+
+```bash
+poetry run telerobot run -c examples/config/rebot.yaml
+```
+
+With `sim: true`, choose each arm independently. You can also pair a reBot with an SO101.
+
+- Set `type: rebot` and specify `variant: rs` or `variant: dm`. Each uses its own geometry, masses, joint directions and limits.
+- Set `gripper: standard` (default) or `gripper: soft` on either variant. The [soft gripper model](src/telerobot/simulation/ReBot/README.md) uses compliant contacts and rigid fingers.
+- Each reBot reports `joint1.pos` through `joint6.pos` in degrees and `gripper.pos` from 0 (closed) to 100 (open). Use a separate dataset for each arm setup.
+
+Physical reBot control is not implemented. The loader rejects reBot arms when `sim` is false.
+
 Generate the TLS certificates above before launching. On headless Linux with EGL, prefix the launch command with `MUJOCO_GL=egl`.
 
 [Connect your headset](#connecting-the-headset), enter AR and press **Connect**. Hold the controller grip to move an arm. Use the joystick to open or close its gripper.
@@ -64,6 +79,27 @@ Generate the TLS certificates above before launching. On headless Linux with EGL
 - **MuJoCo** shows the tabletop from behind and above. **Cameras** shows the fixed and wrist feeds.
 - **Reset** restores the starting arm poses and block positions.
 - Add a [`dataset` section](#dataset-recording-settings-optional) to record camera feeds, joint observations, and actions. New recordings use software H.264.
+
+### Limit VR motion speed
+
+Set either or both limits under each arm in `config.yaml`. For example, these values request slow movement on the right arm.
+
+```yaml
+arms:
+  right:
+    type: rebot
+    variant: rs
+    max_ee_speed_m_s: 0.02
+    max_joint_speed_deg_s: 10
+```
+
+- `max_ee_speed_m_s` limits the straight-line distance from the measured tool position to the next commanded position. At 30 Hz, 0.02 m/s allows up to 0.67 mm per tick, including diagonal moves.
+- `max_joint_speed_deg_s` limits each arm joint, including wrist rotation. At 30 Hz, 10°/s allows up to 0.33° per tick. The gripper opening has its own `gripper_speed_factor`.
+- `end_effector_step_sizes` scales controller travel. Keep it unchanged to reach the same target more slowly. Without speed limits, `max_ee_step_m` rejects large target jumps. With limits enabled it sets an additional distance cap per tick.
+
+With limits enabled, hold the grip to keep approaching the target. Releasing it cancels the remaining motion. The server stops replaying controller packets after 250 ms without fresh input. Hardware reset moves toward the starting pose on subsequent control ticks with the grip released. Gripping cancels that return. Simulation reset still restores the scene immediately.
+
+These are VR position command limits. Actual motion depends on tracking, servo behavior and loop timing. They do not enforce physical motor speeds or apply to policy evaluation. Both settings require `use_degrees: true` (the default). Omit both to keep the original VR motion behavior.
 
 ### Hardware port and camera settings
 At minimum, update the `port` field(s) under `arms` to match your robot's serial port, and the `index` field(s) under `cameras` to match your connected cameras.

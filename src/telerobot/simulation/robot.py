@@ -1,17 +1,12 @@
-"""MuJoCo SO101 follower for the existing VR teleoperation loop."""
-
-import xml.etree.ElementTree as ET
+"""MuJoCo followers for the VR teleoperation loop."""
 
 import mujoco
 import numpy as np
 
-from telerobot import PACKAGE_DIR
+from telerobot.simulation.arms import build_arm, home_positions, motor_names
 
-MODEL_DIR = PACKAGE_DIR / "simulation" / "SO101"
-MOTORS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
 HEIGHT, WIDTH = 480, 640
 TABLE_HEIGHT = 0.72
-HOME_DEGREES = {"shoulder_pan": 0, "wrist_flex": 35, "wrist_roll": 90}
 BLOCK_HALF_SIZE = 0.015
 
 
@@ -48,6 +43,11 @@ def build_scene(sides):
           </worldbody>
         </mujoco>
     """)
+    if any(arm.type == "rebot" for arm in sides.values()):
+        # Keep the taller reBot elbows in frame.
+        scene.camera("main").pos = [1.06, 0, 1.47]
+        scene.camera("overview").pos = [-.52, -.09, 1.77]
+        scene.camera("overview").fovy = 48
     block_offset = .16 if len(sides) == 2 else .055
     for name, y, color in (
         ("blue", -block_offset, [.05, .43, .76, 1]),
@@ -62,81 +62,31 @@ def build_scene(sides):
             contype=2, conaffinity=3, condim=6, friction=[.9, .008, .002],
             solref=[.018, 1.4],
         )
-    urdf = ET.parse(MODEL_DIR / "so101_new_calib.urdf").getroot()
-    # Keep the colored meshes for rendering.
-    for link in urdf.findall("link"):
-        for collision in link.findall("collision"):
-            link.remove(collision)
-    ET.SubElement(ET.SubElement(urdf, "mujoco"), "compiler",
-                  discardvisual="false", meshdir=str(MODEL_DIR / "assets"))
-    for side in sides:
-        arm = mujoco.MjSpec.from_string(ET.tostring(urdf, encoding="unicode"))
-        arm.body("gripper_link").add_camera(
-            name="wrist", pos=[.005, -.075, .012], xyaxes=[-1, -.049, 0, .048, -.96, -.27],
-            fovy=72,
-        )
-        # Let the moving shells contact the scene while adjacent arm links can overlap.
-        for geom in arm.geoms:
-            if geom.meshname in {"upper_arm_so101_v1", "under_arm_so101_v1", "wrist_roll_pitch_so101_v2"}:
-                geom.contype = 4
-                geom.conaffinity = 3
-                geom.condim = 6
-                geom.friction = [.9, .008, .002]
-                geom.solref = [.018, 1.4]
-        # Match the jaw tips with contact pads. The convex hull of each
-        # complete mesh includes empty space between the fingertip and pivot.
-        for link, pos, size in (
-            ("gripper_link", [-.016, 0, -.089], [.007, .007, .014]),
-            ("moving_jaw_so101_v1_link", [-.003, -.066, .019], [.007, .014, .007]),
-        ):
-            arm.body(link).add_geom(
-                type=mujoco.mjtGeom.mjGEOM_BOX, pos=pos, size=size, rgba=[0, 0, 0, 0],
-                contype=4, conaffinity=3, condim=6, friction=[1.8, .012, .002],
-                solref=[.021, 1.4],
-            )
-        for body in arm.bodies:
-            body.gravcomp = 1
-        for motor in MOTORS:
-            actuator = arm.add_actuator(name=motor, target=motor,
-                                        trntype=mujoco.mjtTrn.mjTRN_JOINT)
-            if motor == "gripper":
-                # Let the jaw yield around objects while retaining grip pressure.
-                actuator.set_to_position(kp=6, kv=.65)
-            else:
-                actuator.set_to_position(kp=8, kv=.9)
-            # Bound servo effort so a large VR target change produces a finite impact.
-            torque_limit = .55 if motor == "gripper" else 1.4
-            actuator.forcelimited = True
-            actuator.forcerange = [-torque_limit, torque_limit]
+    for side, cfg in sides.items():
+        arm = build_arm(cfg)
         offset = 0 if len(sides) == 1 else (.20 if side == "left" else -.20)
         scene.attach(arm, frame=scene.worldbody.add_frame(pos=[0, offset, TABLE_HEIGHT]), prefix=f"{side}_")
     return scene.compile()
 
 
 class SimArm:
-    motor_names = MOTORS
-
-    def __init__(self, model, data, side):
+    def __init__(self, model, data, side, cfg):
         self.data = data
-        self.joints = {name: model.joint(f"{side}_{name}") for name in MOTORS}
-        self.actuators = {name: model.actuator(f"{side}_{name}").id for name in MOTORS}
+        self.motor_names = motor_names(cfg)
+        self.joints = {name: model.joint(f"{side}_{name}") for name in self.motor_names}
+        self.actuators = {name: model.actuator(f"{side}_{name}").id for name in self.motor_names}
+        self.home = home_positions(cfg, self.joints)
         self.reset()
 
     def reset(self):
-        for name, joint in self.joints.items():
-            if name == "elbow_flex":
-                angle = joint.range[1]
-            elif name in {"shoulder_lift", "gripper"}:
-                angle = joint.range[0]
-            else:
-                angle = np.deg2rad(HOME_DEGREES[name])
-            self.data.qpos[joint.qposadr[0]] = angle
-            self.data.ctrl[self.actuators[name]] = angle
+        for name, position in self.home.items():
+            self.data.qpos[self.joints[name].qposadr[0]] = position
+            self.data.ctrl[self.actuators[name]] = position
 
-    def _gripper_position(self, angle):
+    def _gripper_position(self, position):
         closed, opened = self.joints["gripper"].range
         # LeRobot reports gripper travel on a 0–100 scale.
-        return float(np.clip(100 * (angle - closed) / (opened - closed), 0, 100))
+        return float(np.clip(100 * (position - closed) / (opened - closed), 0, 100))
 
     @property
     def gripper_target(self):
@@ -145,11 +95,11 @@ class SimArm:
     def get_observation(self):
         observation = {}
         for name, joint in self.joints.items():
-            angle = self.data.qpos[joint.qposadr[0]]
+            position = self.data.qpos[joint.qposadr[0]]
             if name == "gripper":
-                value = self._gripper_position(angle)
+                value = self._gripper_position(position)
             else:
-                value = np.rad2deg(angle)
+                value = np.rad2deg(position)
             observation[f"{name}.pos"] = float(value)
         return observation
 
@@ -160,10 +110,10 @@ class SimArm:
                 continue
             if name == "gripper":
                 closed, opened = joint.range
-                angle = closed + (opened - closed) * action[key] / 100
+                position = closed + (opened - closed) * action[key] / 100
             else:
-                angle = np.deg2rad(action[key])
-            self.data.ctrl[self.actuators[name]] = np.clip(angle, *joint.range)
+                position = np.deg2rad(action[key])
+            self.data.ctrl[self.actuators[name]] = np.clip(position, *joint.range)
 
 
 class SimCamera:
@@ -176,13 +126,12 @@ class SimCamera:
 
 
 class SimRobot:
-    name = "simulated_so101"
-    motor_names = MOTORS
-
     def __init__(self, cfg):
+        models = {f"rebot_{arm.variant}" if arm.type == "rebot" else "so101" for arm in cfg.arms.values()}
+        self.name = "simulated_" + "_".join(sorted(models))
         self.model = build_scene(cfg.arms)
         self.data = mujoco.MjData(self.model)
-        self.arms = {side: SimArm(self.model, self.data, side) for side in cfg.arms}
+        self.arms = {side: SimArm(self.model, self.data, side, arm) for side, arm in cfg.arms.items()}
         for side, arm in self.arms.items():
             setattr(self, f"{side}_arm", arm)
         camera_names = ["main", *(f"{side}_wrist" for side in self.arms)]
