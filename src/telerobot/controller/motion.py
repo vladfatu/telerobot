@@ -56,7 +56,13 @@ class MotionLimiter(RobotActionProcessorStep):
     def transform_features(self, features):
         return features
 
-    def limit_joints(self, observation, action):
+    def reset_step(self, observation, home):
+        """Return one bounded command from feedback, without running inverse kinematics."""
+        speed = self.cfg.reset_joint_speed_deg_s if self.cfg.use_degrees else 10.0
+        action = {**home, "gripper.pos": observation["gripper.pos"]}
+        return self.limit_joints(observation, action, speed=speed)
+
+    def limit_joints(self, observation, action, *, speed=None):
         """Scale all arm joints together, leaving the independent gripper command intact."""
         current = np.array([observation[key] for key in self.keys], dtype=float)
         delta = np.array([action[key] for key in self.keys], dtype=float) - current
@@ -64,13 +70,22 @@ class MotionLimiter(RobotActionProcessorStep):
             delta[self.keys.index("gripper.pos")] = 0
         if not np.isfinite(delta).all():
             raise ValueError("Non-finite joint observation or target")
-        speed = self.cfg.max_joint_speed_deg_s
+        if speed is None:
+            speed = self.cfg.max_joint_speed_deg_s
         largest = np.max(np.abs(delta))
         if speed is not None and largest > speed * self.dt:
             delta *= speed * self.dt / largest
 
-        # IK can trade position for orientation. Verify actual FK displacement,
-        # including near singularities and on a joint-space return to home.
+        # Legacy SO configurations report normalized units, which FK cannot use.
+        if self.cfg.use_degrees:
+            self._limit_displacement(current, delta)
+        for key, value in zip(self.keys, current + delta, strict=True):
+            if key != "gripper.pos":
+                action[key] = float(value)
+        return action
+
+    def _limit_displacement(self, current, delta):
+        """Check tool displacement after IK or a joint-space step toward home."""
         start = self._position(current)
         for _ in range(12):
             distance = np.linalg.norm(self._position(current + delta) - start)
@@ -79,8 +94,3 @@ class MotionLimiter(RobotActionProcessorStep):
             delta *= .99 * self.max_distance / distance
         else:
             delta.fill(0)
-
-        for key, value in zip(self.keys, current + delta, strict=True):
-            if key != "gripper.pos":
-                action[key] = float(value)
-        return action

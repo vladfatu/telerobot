@@ -20,76 +20,93 @@ class Controller(ABC):
     def __init__(self, robot: Robot, cfg: RobotConfig):
         self.robot = robot
         self.cfg = cfg
-        self.has_initial_position = True
+        self.initial_positions: dict[str, RobotAction] = {}
+        if cfg.sim:
+            self.initial_positions = {side: arm.home_action for side, arm in robot.arms.items()}
         self.limiters: dict[str, MotionLimiter] = {}
         self.reset_targets: dict[str, RobotAction] = {}
+        self._waiting_for_release: set[str] = set()
 
     def _build_processor(self, arm: Robot, side: str):
         """Create a kinematics solver and VR-to-arm processor pipeline."""
         arm_cfg = self.cfg.arms[side]
         motor_names = arm.motor_names if self.cfg.sim else list(arm.bus.motors)
         kinematics = ArmKinematics(arm_cfg, motor_names)
-        if arm_cfg.speed_limited:
-            self.limiters[side] = MotionLimiter(arm_cfg, kinematics, self.cfg.fps, self.cfg.sim)
+        self.limiters[side] = MotionLimiter(arm_cfg, kinematics, self.cfg.fps, self.cfg.sim)
         return build_vr_to_arm_processor(
             motor_names=motor_names,
             kinematics_solver=kinematics,
-            limiter=self.limiters.get(side),
+            limiter=self.limiters[side] if arm_cfg.speed_limited else None,
             end_effector_step_sizes=arm_cfg.end_effector_step_sizes,
             end_effector_bounds=arm_cfg.end_effector_bounds,
             max_ee_step_m=arm_cfg.max_ee_step_m,
             gripper_speed_factor=arm_cfg.gripper_speed_factor,
         )
 
+    def _controller_inputs(self, vr_obs):
+        inputs = {side: copy.deepcopy(vr_obs[side]) for side in self.cfg.arms}
+        # Sample the reset state before either arm can finish this frame.
+        for side, hand in inputs.items():
+            if self.reset_targets:
+                hand["joystickX"] = 0
+                if hand["enabled"]:
+                    self._waiting_for_release.add(side)
+            # The headset reports displacement since grip-down. Discard that
+            # reference across reset so the next grab starts at home.
+            if not hand["enabled"]:
+                self._waiting_for_release.discard(side)
+            elif side in self._waiting_for_release:
+                hand["enabled"] = False
+        return inputs
+
     def _process_action(self, processor, controller_obs, observation, side):
         if self.cfg.sim:
-            # Keep gripping when the joystick returns to neutral. Using the
-            # measured angle as the target would remove pressure on the block.
+            # Keep the existing grip target during reset and when the stick is
+            # neutral. Using measured travel would release pressure on a block.
             observation = {**observation, "gripper.pos": self.robot.arms[side].gripper_target}
-        limiter = self.limiters.get(side)
-        if limiter is None:
-            return processor((controller_obs, observation))
-
+        limiter = self.limiters[side]
         limiter.begin_step()
+        if side in self.reset_targets:
+            processor.reset()
+            home = self.reset_targets[side]
+            action = limiter.reset_step(observation, home)
+            # Keep sending the final pose until the servos catch up. Otherwise
+            # releasing into the normal hold mode latches a pose short of home.
+            tolerance = 0.01 if self.cfg.sim else 0.2
+            if all(
+                abs(action[key] - goal) < 1e-6 and abs(observation[key] - goal) <= tolerance
+                for key, goal in home.items()
+            ):
+                del self.reset_targets[side]
+            return action
+
+        if not limiter.cfg.speed_limited:
+            return processor((controller_obs, observation))
         if controller_obs["enabled"]:
-            self.reset_targets.pop(side, None)
             action = processor((controller_obs, observation))
             return limiter.limit_joints(observation, action)
 
         # Release cancels the distant target. Keep the joystick independent.
         processor.reset()
-        if side not in self.reset_targets:
-            action = processor((controller_obs, observation))
-            return {key: observation[key] if key != "gripper.pos" else value for key, value in action.items()}
+        action = processor((controller_obs, observation))
+        return {key: observation[key] if key != "gripper.pos" else value for key, value in action.items()}
 
-        target = self.reset_targets[side]
-        action = limiter.limit_joints(observation, target.copy())
-        # Use the same opening increment as a full joystick deflection on reset.
-        opening = observation["gripper.pos"]
-        step = self.cfg.arms[side].gripper_speed_factor
-        action["gripper.pos"] = opening + max(-step, min(step, target["gripper.pos"] - opening))
-        if all(abs(action[key] - goal) < 1e-6 for key, goal in target.items()):
-            del self.reset_targets[side]
-        return action
-
-    def _reset_hardware_arm(self, arm, side, initial):
-        if side in self.limiters:
-            # Continue the return one control tick at a time, without blocking video.
-            self.reset_targets[side] = {k: v for k, v in initial.items() if k.endswith(".pos")}
-        else:
-            arm.send_action(initial)
-
-    @abstractmethod
-    def _build_processors(self) -> None:
-        """Create VR-to-arm processor pipelines."""
-
-    @abstractmethod
     def capture_initial_observations(self) -> None:
-        """Capture the initial arm observations used for reset."""
+        """Save hardware joint positions once, excluding camera frames."""
+        if not self.cfg.sim:
+            self.initial_positions = {
+                side: {key: value for key, value in obs.items() if key.endswith(".pos")}
+                for side, obs in self.get_arm_observations().items()
+            }
 
-    @abstractmethod
     def reset(self) -> None:
-        """Reset the robot to its initial position and rebuild processors."""
+        """Start a gradual return on subsequent control ticks, independently per arm."""
+        self.reset_targets = {
+            side: {key: value for key, value in home.items() if key != "gripper.pos"}
+            for side, home in self.initial_positions.items()
+        }
+        if self.cfg.sim:
+            self.robot.reset_blocks()
 
     @abstractmethod
     def get_arm_observations(self) -> dict[str, RobotObservation]:
@@ -110,37 +127,14 @@ class SingleController(Controller):
     def __init__(self, robot: Robot, cfg: RobotConfig):
         super().__init__(robot, cfg)
         self.arm_name = next(iter(cfg.arms))  # "left" or "right" — matches VR controller side
-        self._build_processors()
-
-    def _build_processors(self) -> None:
-        arm = self.robot.arms[self.arm_name] if self.cfg.sim else self.robot
+        arm = robot.arms[self.arm_name] if cfg.sim else robot
         self.processor = self._build_processor(arm, self.arm_name)
-
-    def capture_initial_observations(self) -> None:
-        if not self.cfg.sim:
-            self.initial_obs = self.robot.get_observation()
-
-    def reset(self) -> None:
-        print("Resetting robot to initial position...")
-        if self.cfg.sim:
-            self.robot.reset()
-            self.processor.reset()
-        else:
-            self._reset_hardware_arm(self.robot, self.arm_name, self.initial_obs)
-            self._build_processors()
-        self.has_initial_position = True
 
     def get_arm_observations(self) -> dict[str, RobotObservation]:
         return {self.arm_name: self.robot.get_observation()}
 
     def process_vr_observation(self, vr_obs: dict) -> tuple[RobotObservation, RobotAction] | None:
-        controller_obs = copy.deepcopy(vr_obs[self.arm_name])
-
-        if controller_obs["enabled"]:
-            self.has_initial_position = False
-            # print(f"{self.arm_name.capitalize()} Arm VR Position: {controller_obs['pos']}")
-        # else:
-            # print(f"{self.arm_name.capitalize()} controller not enabled.")
+        controller_obs = self._controller_inputs(vr_obs)[self.arm_name]
 
         obs = self.robot.get_observation()
         joint_action = self._process_action(self.processor, controller_obs, obs, self.arm_name)
@@ -153,30 +147,10 @@ class BiController(Controller):
 
     def __init__(self, robot: Robot, cfg: RobotConfig):
         super().__init__(robot, cfg)
-        self._build_processors()
-
-    def _build_processors(self) -> None:
         self.processors = {
             "left": self._build_processor(self.robot.left_arm, "left"),
             "right": self._build_processor(self.robot.right_arm, "right"),
         }
-
-    def capture_initial_observations(self) -> None:
-        if not self.cfg.sim:
-            self.initial_left_obs = self.robot.left_arm.get_observation()
-            self.initial_right_obs = self.robot.right_arm.get_observation()
-
-    def reset(self) -> None:
-        print("Resetting robot to initial position...")
-        if self.cfg.sim:
-            self.robot.reset()
-            for processor in self.processors.values():
-                processor.reset()
-        else:
-            self._reset_hardware_arm(self.robot.right_arm, "right", self.initial_right_obs)
-            self._reset_hardware_arm(self.robot.left_arm, "left", self.initial_left_obs)
-            self._build_processors()
-        self.has_initial_position = True
 
     def get_arm_observations(self) -> dict[str, RobotObservation]:
         return {
@@ -187,19 +161,12 @@ class BiController(Controller):
     def process_vr_observation(self, vr_obs: dict) -> tuple[RobotObservation, RobotAction] | None:
         combined_obs: RobotObservation = {}
         combined_action: RobotAction = {}
+        inputs = self._controller_inputs(vr_obs)
 
         for side in ("right", "left"):
             arm = getattr(self.robot, f"{side}_arm")
-            controller_obs = copy.deepcopy(vr_obs[side])
-
-            if controller_obs["enabled"]:
-                self.has_initial_position = False
-                print(f"{side.capitalize()} Arm VR Position: {controller_obs['pos']}")
-            # else:
-                # print(f"{side.capitalize()} controller not enabled.")
-
             obs = arm.get_observation()
-            joint_action = self._process_action(self.processors[side], controller_obs, obs, side)
+            joint_action = self._process_action(self.processors[side], inputs[side], obs, side)
             arm.send_action(joint_action)
 
             combined_obs.update({f"{side}_{k}": v for k, v in obs.items()})

@@ -49,6 +49,7 @@ class ArmConfig:
     gripper: str | None = None
     max_ee_speed_m_s: float | None = None
     max_joint_speed_deg_s: float | None = None
+    reset_joint_speed_deg_s: float = 150.0
 
     @property
     def speed_limited(self) -> bool:
@@ -152,7 +153,7 @@ def load_config(path: str | Path) -> RobotConfig:
         elif "variant" in arm or "gripper" in arm:
             raise ValueError("variant and gripper are only supported for reBot arms")
 
-        for key in ("max_ee_speed_m_s", "max_joint_speed_deg_s", "max_ee_step_m"):
+        for key in ("max_ee_speed_m_s", "max_joint_speed_deg_s", "reset_joint_speed_deg_s", "max_ee_step_m"):
             if key in arm:
                 value = arm[key]
                 if type(value) not in (int, float) or not isfinite(value) or value <= 0:
@@ -170,10 +171,11 @@ def load_config(path: str | Path) -> RobotConfig:
             max_ee_step_m=arm.get("max_ee_step_m", 0.20),
             max_ee_speed_m_s=arm.get("max_ee_speed_m_s"),
             max_joint_speed_deg_s=arm.get("max_joint_speed_deg_s"),
+            reset_joint_speed_deg_s=arm.get("reset_joint_speed_deg_s", ArmConfig.reset_joint_speed_deg_s),
             gripper_speed_factor=arm.get("gripper_speed_factor", 20.0),
             cameras=arm_cameras,
         )
-        if arms[name].speed_limited and arms[name].use_degrees is not True:
+        if (arms[name].speed_limited or "reset_joint_speed_deg_s" in arm) and arms[name].use_degrees is not True:
             raise ValueError(f"Arm '{name}' speed limits require use_degrees: true")
 
     # Parse dataset config (optional)

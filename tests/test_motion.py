@@ -19,7 +19,7 @@ class MotionTests(unittest.TestCase):
     def test_speed_config(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.yaml"
-            for key in ("max_ee_speed_m_s", "max_joint_speed_deg_s"):
+            for key in ("max_ee_speed_m_s", "max_joint_speed_deg_s", "reset_joint_speed_deg_s"):
                 for value in ("0", "-1", "true", ".nan", ".inf", "null", "slow"):
                     with self.subTest(key=key, value=value):
                         path.write_text(f"sim: true\narms:\n  right: {{type: so101, {key}: {value}}}\n")
@@ -27,11 +27,12 @@ class MotionTests(unittest.TestCase):
                             load_config(path)
             path.write_text(
                 "sim: true\narms:\n  right: {type: rebot, variant: rs, "
-                "max_ee_speed_m_s: 0.02, max_joint_speed_deg_s: 10}\n"
+                "max_ee_speed_m_s: 0.02, max_joint_speed_deg_s: 10, reset_joint_speed_deg_s: 3}\n"
             )
             arm = load_config(path).arms["right"]
             self.assertEqual(arm.max_ee_speed_m_s, .02)
             self.assertEqual(arm.max_joint_speed_deg_s, 10)
+            self.assertEqual(arm.reset_joint_speed_deg_s, 3)
 
     def test_distant_target_and_release(self):
         robot, cfg = load_robot(EXAMPLES / "rebot.yaml")
@@ -73,7 +74,8 @@ class MotionTests(unittest.TestCase):
 
     def test_hardware_reset_uses_feedback_and_does_not_bank_time(self):
         cfg = load_config(EXAMPLES / "single-arm.yaml")
-        cfg.arms["right"].max_joint_speed_deg_s = 6
+        cfg.arms["right"].max_joint_speed_deg_s = 2
+        cfg.arms["right"].reset_joint_speed_deg_s = 6
         names = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
         obs = {f"{name}.pos": 0.0 for name in names}
         robot = SimpleNamespace(bus=SimpleNamespace(motors=names), get_observation=obs.copy, send_action=Mock())
@@ -83,12 +85,62 @@ class MotionTests(unittest.TestCase):
         obs["gripper.pos"] = 80
         controller.reset()
         robot.send_action.assert_not_called()
-        vr = {"right": dict(enabled=False, pos=[0, 0, 0], rot=[0, 0, 0, 1], joystickX=0)}
+        vr = {"right": dict(enabled=False, pos=[0, 0, 0], rot=[0, 0, 0, 1], joystickX=-1)}
         with patch("telerobot.controller.motion.time.monotonic", side_effect=[1., 1.01, 15.]):
-            for step in (6 / cfg.fps, .06, 6 / cfg.fps):
+            for dt in (1 / cfg.fps, .01, 1 / cfg.fps):
                 _, action = controller.process_vr_observation(vr)
-                self.assertAlmostEqual(action["shoulder_pan.pos"], 60 - step)
-                self.assertEqual(action["gripper.pos"], 60)
+                self.assertAlmostEqual(action["shoulder_pan.pos"], 60 - 6 * dt)
+                self.assertEqual(action["gripper.pos"], 80)
+        obs["shoulder_pan.pos"] = 0
+        _, final = controller.process_vr_observation(vr)
+        self.assertEqual(final["gripper.pos"], 80)
+        self.assertFalse(controller.reset_targets)
+        _, manual = controller.process_vr_observation(vr)
+        self.assertEqual(manual["gripper.pos"], 60)
+
+    def test_hardware_reset_without_vr_speed_limits(self):
+        cfg = load_config(EXAMPLES / "single-arm.yaml")
+        names = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+        obs = {f"{name}.pos": 0.0 for name in names}
+        obs["main"] = np.zeros((8, 8, 3))
+        robot = SimpleNamespace(bus=SimpleNamespace(motors=names), get_observation=obs.copy, send_action=Mock())
+        controller = SingleController(robot, cfg)
+        controller.capture_initial_observations()
+        obs["wrist_roll.pos"] = -90
+        controller.reset()
+        robot.send_action.assert_not_called()
+        _, action = controller.process_vr_observation({"right": {"enabled": False}})
+        self.assertNotIn("main", action)
+        self.assertAlmostEqual(action["wrist_roll.pos"], -90 + 150 / cfg.fps)
+        robot.send_action.assert_called_once_with(action)
+
+    def test_reset_respects_each_arm_and_ignores_mid_return_grip(self):
+        robot, cfg = load_robot(EXAMPLES / "rebot.yaml")
+        cfg.arms["right"].reset_joint_speed_deg_s = 3
+        cfg.arms["left"].max_ee_speed_m_s = .002
+        controller = build_controller(robot, cfg)
+        for arm in robot.arms.values():
+            arm.send_action({"joint1.pos": 40})
+        for _ in range(60):
+            robot.step()
+        controller.reset()
+        vr = {side: dict(enabled=False, pos=[0, 0, 0], rot=[0, 0, 0, 1], joystickX=0) for side in cfg.arms}
+        with patch.object(robot, "get_observation", robot.joint_observation):
+            obs, action = controller.process_vr_observation(vr)
+            self.assertAlmostEqual(obs["right_joint1.pos"] - action["right_joint1.pos"], 3 / cfg.fps)
+            limiter = controller.limiters["left"]
+            start = limiter.kinematics.forward_kinematics([obs["left_" + k] for k in limiter.keys])
+            end = limiter.kinematics.forward_kinematics([action["left_" + k] for k in limiter.keys])
+            distance = np.linalg.norm(end[:3, 3] - start[:3, 3])
+            self.assertGreater(distance, 0)
+            self.assertLessEqual(distance, .002 / cfg.fps)
+            for enabled in (True, False):
+                robot.step()
+                vr["right"].update(enabled=enabled, joystickX=1)
+                obs, action = controller.process_vr_observation(vr)
+                self.assertEqual(set(controller.reset_targets), {"left", "right"})
+                self.assertAlmostEqual(obs["right_joint1.pos"] - action["right_joint1.pos"], 3 / cfg.fps)
+                self.assertEqual(action["right_gripper.pos"], 0)
 
     def test_expired_input_is_not_replayed(self):
         server = WebSocketServer(use_ssl=False)

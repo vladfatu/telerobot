@@ -165,7 +165,7 @@ AFRAME.registerComponent('websocket-panel', {
     
     try {
       await window.webSocketManager.triggerAction('reset', 2000);
-      console.log('🔄 Reset complete');
+      console.log('🔄 Reset requested');
     } catch (error) {
       console.error('❌ Reset error:', error);
     } finally {

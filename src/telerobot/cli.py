@@ -183,10 +183,11 @@ def main():
                 reset_started = reset_requested and not reset_active
                 reset_active = reset_requested
 
-                if reset_requested:
-                    if reset_started and (cfg.sim or not controller.has_initial_position):
-                        controller.reset()
-                elif action_str == 'start_episode' and not recording:
+                # Start once, then keep processing fresh poses during the button timer.
+                if reset_started:
+                    controller.reset()
+
+                if action_str == 'start_episode' and not recording:
                     # Begin a new recording episode (no-op if already recording)
                     log_message(logger, f"🔴 Recording episode {dataset.num_episodes if dataset else '?'}...")
                     recording = True
@@ -205,7 +206,8 @@ def main():
                     dataset = setup_dataset(duo_robot, cfg, logger)
                     recording = False
                     finalized_dataset = True
-                else:
+                elif all(vr_obs.get(side) is not None for side in cfg.arms):
+                    resetting = bool(controller.reset_targets)
                     result = controller.process_vr_observation(vr_obs)
                     t_control = time.perf_counter()  # TODO: Remove timing debug
 
@@ -222,7 +224,7 @@ def main():
 
                         t_rerun = time.perf_counter()  # TODO: Remove timing debug
 
-                        if recording:
+                        if recording and not reset_requested and not resetting:
                             record_step(dataset, cfg, obs, action)
 
             # Always stream cameras — reuse obs frames when available, otherwise read directly

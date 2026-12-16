@@ -55,7 +55,7 @@ def build_scene(sides):
     ):
         block = scene.worldbody.add_body(name=f"{name}_block",
                                         pos=[.26, y, TABLE_HEIGHT + BLOCK_HALF_SIZE])
-        block.add_freejoint()
+        block.add_freejoint(name=f"{name}_block")
         block.add_geom(
             name=f"{name}_block", type=mujoco.mjtGeom.mjGEOM_BOX,
             size=[BLOCK_HALF_SIZE] * 3, rgba=color, mass=.05,
@@ -77,6 +77,7 @@ class SimArm:
         self.actuators = {name: model.actuator(f"{side}_{name}").id for name in self.motor_names}
         self.home = home_positions(cfg, self.joints)
         self.reset()
+        self.home_action = self.get_observation()
 
     def reset(self):
         for name, position in self.home.items():
@@ -162,6 +163,15 @@ class SimRobot:
         mujoco.mj_resetData(self.model, self.data)
         for arm in self.arms.values():
             arm.reset()
+        mujoco.mj_forward(self.model, self.data)
+
+    def reset_blocks(self):
+        """Restore the tabletop objects without changing the arms or simulation clock."""
+        for name in ("blue_block", "coral_block"):
+            joint = self.data.joint(name)
+            start = self.model.joint(name).qposadr[0]
+            joint.qpos[:] = self.model.qpos0[start:start + 7]
+            joint.qvel[:] = 0
         mujoco.mj_forward(self.model, self.data)
 
     def step(self):

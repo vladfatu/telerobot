@@ -77,7 +77,7 @@ Generate the TLS certificates above before launching. On headless Linux with EGL
 [Connect your headset](#connecting-the-headset), enter AR and press **Connect**. Hold the controller grip to move an arm. Use the joystick to open or close its gripper.
 
 - **MuJoCo** shows the tabletop from behind and above. **Cameras** shows the fixed and wrist feeds.
-- **Reset** restores the starting arm poses and block positions.
+- **Reset** restores the blocks immediately and moves each arm gradually back to its starting pose.
 - Add a [`dataset` section](#dataset-recording-settings-optional) to record camera feeds, joint observations, and actions. New recordings use software H.264.
 
 ### Limit VR motion speed
@@ -97,9 +97,29 @@ arms:
 - `max_joint_speed_deg_s` limits each arm joint, including wrist rotation. At 30 Hz, 10°/s allows up to 0.33° per tick. The gripper opening has its own `gripper_speed_factor`.
 - `end_effector_step_sizes` scales controller travel. Keep it unchanged to reach the same target more slowly. Without speed limits, `max_ee_step_m` rejects large target jumps. With limits enabled it sets an additional distance cap per tick.
 
-With limits enabled, hold the grip to keep approaching the target. Releasing it cancels the remaining motion. The server stops replaying controller packets after 250 ms without fresh input. Hardware reset moves toward the starting pose on subsequent control ticks with the grip released. Gripping cancels that return. Simulation reset still restores the scene immediately.
+With limits enabled, hold the grip to keep approaching the target. Releasing it cancels the remaining motion. The server stops replaying controller packets after 250 ms without fresh input.
 
-These are VR position command limits. Actual motion depends on tracking, servo behavior and loop timing. They do not enforce physical motor speeds or apply to policy evaluation. Both settings require `use_degrees: true` (the default). Omit both to keep the original VR motion behavior.
+These are VR position command limits. Actual motion depends on tracking, servo behavior and loop timing. They do not enforce physical motor speeds or apply to policy evaluation. Both settings require `use_degrees: true` (the default). Omit both to keep the original manual VR motion behavior.
+
+### Reset speed
+
+**Reset** and **Save Episode** return each arm to its starting pose in small steps, even when manual VR motion has no speed limits. The cameras keep streaming throughout the move.
+
+The default reset cap is **150°/s per joint**, or up to 5° per step at 30 Hz. To slow only the return, set `reset_joint_speed_deg_s` under the desired arm. This example limits the right arm to 60°/s.
+
+```yaml
+arms:
+  right:
+    type: rebot
+    variant: rs
+    reset_joint_speed_deg_s: 60
+```
+
+`max_joint_speed_deg_s` applies only to manual VR movement. Reset uses its own joint speed and still respects `max_ee_speed_m_s` and `max_ee_step_m`.
+
+Both arms ignore grip and joystick input until the last arm reaches home. The grippers hold their openings during the return. The joysticks work again immediately afterward. If you held a grip through reset, release it and squeeze again to move that arm from home.
+
+Legacy SO configurations with `use_degrees: false` use a fixed reset cap of 10 normalized units per second and cannot set a degree-based speed.
 
 ### Hardware port and camera settings
 At minimum, update the `port` field(s) under `arms` to match your robot's serial port, and the `index` field(s) under `cameras` to match your connected cameras.

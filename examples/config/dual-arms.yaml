@@ -32,6 +32,7 @@ arms:
     end_effector_step_sizes: { x: 0.8, y: 0.8, z: 0.8 }
     # max_ee_speed_m_s: 0.02       # 2 cm/s
     # max_joint_speed_deg_s: 10   # per arm joint
+    # reset_joint_speed_deg_s: 60  # default 150, reset only
     end_effector_bounds:
       min: [-1.0, -1.0, -1.0]
       max: [1.0, 1.0, 1.0]
@@ -46,6 +47,7 @@ arms:
     end_effector_step_sizes: { x: 0.8, y: 0.8, z: 0.8 }
     # max_ee_speed_m_s: 0.02       # 2 cm/s
     # max_joint_speed_deg_s: 10   # per arm joint
+    # reset_joint_speed_deg_s: 60  # default 150, reset only
     end_effector_bounds:
       min: [-1.0, -1.0, -1.0]
       max: [1.0, 1.0, 1.0]

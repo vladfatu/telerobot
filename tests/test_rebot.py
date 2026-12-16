@@ -31,6 +31,8 @@ class RebotTests(unittest.TestCase):
 
     def test_dual_arm_vr_and_reset(self):
         robot, cfg = load_robot(EXAMPLES / "rebot.yaml")
+        # A lower manual joint limit must not slow down the return.
+        cfg.arms["left"].max_joint_speed_deg_s = 40
         controller = build_controller(robot, cfg)
         start = robot.joint_observation()
         robot.reset()
@@ -59,8 +61,57 @@ class RebotTests(unittest.TestCase):
         for side in cfg.arms:
             self.assertAlmostEqual(robot.arms[side].gripper_target, 80)
             self.assertAlmostEqual(robot.data.joint(f"{side}_gripper_mirror").qpos[0], .04, delta=.002)
+        before_reset = robot.joint_observation()
+        block = robot.data.joint("blue_block")
+        block.qpos[0] += .1
+        block.qvel[0] = 1
         controller.reset()
-        self.assertEqual(robot.joint_observation(), start)
+        self.assertEqual(robot.joint_observation(), before_reset)
+        self.assertAlmostEqual(block.qpos[0], .26)
+        np.testing.assert_array_equal(block.qvel, 0)
+
+        # Hold both grips and push both sticks through the entire return.
+        for hand in vr.values():
+            hand["joystickX"] = -1
+        largest_left_step = 0
+        with patch.object(robot, "get_observation", robot.joint_observation):
+            for tick in range(500):
+                obs, action = controller.process_vr_observation(vr)
+                for key, value in action.items():
+                    if key.endswith("gripper.pos"):
+                        self.assertAlmostEqual(value, 80)
+                    else:
+                        step = abs(value - obs[key])
+                        self.assertLessEqual(step, 150 / cfg.fps + 1e-8)
+                        if key.startswith("left_"):
+                            largest_left_step = max(largest_left_step, step)
+                robot.step()
+                if not controller.reset_targets:
+                    break
+            # Sticks work immediately, but the old grip displacement must not
+            # move the arms away from home until the next grab.
+            _, manual = controller.process_vr_observation(vr)
+            for side in cfg.arms:
+                self.assertAlmostEqual(manual[f"{side}_gripper.pos"], 60)
+                self.assertTrue(vr[side]["enabled"])
+            for key, value in manual.items():
+                if not key.endswith("gripper.pos"):
+                    self.assertAlmostEqual(value, start[key], delta=.01)
+        self.assertGreater(tick, 1)
+        self.assertAlmostEqual(largest_left_step, 150 / cfg.fps)
+        self.assertFalse(controller.reset_targets)
+        for key, value in robot.joint_observation().items():
+            if not key.endswith("gripper.pos"):
+                self.assertAlmostEqual(value, start[key], delta=.01)
+
+        with patch.object(robot, "get_observation", robot.joint_observation):
+            vr["right"]["enabled"] = False
+            controller.process_vr_observation(vr)
+            vr["right"]["enabled"] = True
+            for _ in range(20):
+                controller.process_vr_observation(vr)
+                robot.step()
+        self.assertGreater(robot.data.body("right_palm").xpos[2], initial_z + .02)
 
     def test_wrist_rotation_axes(self):
         robot, cfg = load_robot(EXAMPLES / "rebot.yaml")
