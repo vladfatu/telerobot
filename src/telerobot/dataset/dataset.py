@@ -2,17 +2,16 @@ import json
 import shutil
 from pathlib import Path
 
+from lerobot.configs.video import RGBEncoderConfig
 from lerobot.datasets.dataset_tools import delete_episodes
-from lerobot.datasets.image_writer import safe_stop_image_writer
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
-from lerobot.utils.constants import HF_LEROBOT_HOME
 from lerobot.datasets.pipeline_features import (
     aggregate_pipeline_dataset_features,
     create_initial_features,
 )
-from lerobot.datasets.feature_utils import build_dataset_frame, combine_feature_dicts
-from lerobot.utils.constants import ACTION, OBS_STR
 from lerobot.processor import make_default_processors
+from lerobot.utils.constants import ACTION, HF_LEROBOT_HOME, OBS_STR
+from lerobot.utils.feature_utils import build_dataset_frame, combine_feature_dicts
 
 from telerobot.logger import log_message
 
@@ -39,9 +38,9 @@ def setup_dataset(robot, cfg, logger) -> LeRobotDataset | None:
         ),
     )
 
-    # Streaming encoding is always enabled with auto HW-accelerated codec (VideoToolbox on
-    # macOS, NVENC on Linux with Nvidia, etc.) for near-instant save_episode() calls.
-    VCODEC = "auto"
+    # LeRobot's auto detection checks whether FFmpeg lists an encoder, even
+    # when opening it would fail because its driver or device is unavailable.
+    vcodec = "h264"
 
     dataset_root = Path(cfg.dataset.root) if cfg.dataset.root is not None else HF_LEROBOT_HOME / cfg.dataset.repo_id
     info_path = dataset_root / "meta" / "info.json"
@@ -56,27 +55,46 @@ def setup_dataset(robot, cfg, logger) -> LeRobotDataset | None:
         if info.get("total_frames", 0) == 0:
             shutil.rmtree(dataset_root)
             dataset_exists = False
+        else:
+            # Consecutive episodes can share a video file, so preserve the
+            # existing bitstream format when switching to a software encoder.
+            codecs = {
+                (feature.get("info") or {}).get("video.codec")
+                for feature in info.get("features", {}).values()
+                if feature["dtype"] == "video"
+            }
+            codecs.discard(None)
+            software_codecs = {"h264": "h264", "hevc": "hevc", "av1": "libsvtav1"}
+            if codecs:
+                codec, *other_codecs = sorted(codecs)
+                if other_codecs or codec not in software_codecs:
+                    raise ValueError(
+                        f"Cannot append with a single software encoder to dataset codecs: {sorted(codecs)}"
+                    )
+                vcodec = software_codecs[codec]
 
+    # PyAV bundles its FFmpeg libraries, so recording also works on hosts
+    # with a newer system FFmpeg than TorchCodec supports.
+    recording_options = {
+        "repo_id": cfg.dataset.repo_id,
+        "root": dataset_root,
+        "rgb_encoder": RGBEncoderConfig(vcodec=vcodec),
+        "streaming_encoding": True,
+        "video_backend": "pyav",
+    }
     if dataset_exists:
-        dataset = LeRobotDataset(
-            repo_id=cfg.dataset.repo_id,
-            root=cfg.dataset.root,
-            streaming_encoding=True,
-        )
+        dataset = LeRobotDataset.resume(**recording_options)
         log_message(logger, f"📂 Resuming existing dataset: {cfg.dataset.repo_id} ({dataset.num_episodes} episodes so far)")
     else:
         dataset = LeRobotDataset.create(
-            repo_id=cfg.dataset.repo_id,
+            **recording_options,
             fps=cfg.fps,
-            root=cfg.dataset.root,
             robot_type=robot.name,
             features=dataset_features,
             use_videos=True,
-            vcodec=VCODEC,
-            streaming_encoding=True,
         )
         log_message(logger, f"📁 Dataset recording enabled: {cfg.dataset.repo_id}")
-    log_message(logger, f"🎬 Streaming video encoding active (vcodec={VCODEC})")
+    log_message(logger, f"🎬 Streaming video encoding active (vcodec={vcodec})")
     return dataset
 
 
@@ -127,14 +145,7 @@ def finalize_dataset(dataset: LeRobotDataset | None, push_to_hub: bool, logger) 
     if dataset is None:
         return
 
-    # Stop the image writer only when not using streaming encoding (streaming
-    # encoder threads manage their own lifecycle via finish_episode / cancel_episode).
-    streaming_encoder = getattr(dataset, "_streaming_encoder", None)
-    if streaming_encoder is None:
-        safe_stop_image_writer(dataset)
-    else:
-        streaming_encoder.close()
-    dataset.finalize()  # Flush buffered episode metadata to parquet files
+    dataset.finalize()  # LeRobot flushes the video and metadata writers together.
     log_message(logger, f"📊 Total episodes recorded: {dataset.num_episodes}")
 
     if push_to_hub:
@@ -147,7 +158,7 @@ def finalize_dataset(dataset: LeRobotDataset | None, push_to_hub: bool, logger) 
             log_message(logger, f"✅ Dataset '{dataset.repo_id}' pushed successfully.")
         except Exception as e:
             log_message(logger, f"❌ Failed to push dataset to Hub: {e}")
-            log_message(logger, "   Make sure you are logged in (run `huggingface-cli login`) or set HF_TOKEN.")
+            log_message(logger, "   Make sure you are logged in (run `hf auth login`) or set HF_TOKEN.")
 
 
 def delete_episodes_from_dataset(
@@ -175,7 +186,7 @@ def delete_episodes_from_dataset(
     if not (dataset_root / "meta" / "info.json").exists():
         raise FileNotFoundError(f"Dataset not found at {dataset_root}")
 
-    dataset = LeRobotDataset(repo_id=repo_id, root=root)
+    dataset = LeRobotDataset(repo_id=repo_id, root=dataset_root, video_backend="pyav")
     log_message(logger, f"📂 Loaded dataset: {repo_id} ({dataset.num_episodes} episodes, {dataset.num_frames} frames)")
     log_message(logger, f"🗑️  Deleting episodes: {episode_indices}")
 
@@ -197,7 +208,7 @@ def delete_episodes_from_dataset(
         log_message(logger, f"✅ Dataset at {dataset_root} updated in-place.")
 
         if push_to_hub:
-            updated_dataset = LeRobotDataset(repo_id=repo_id, root=root)
+            updated_dataset = LeRobotDataset(repo_id=repo_id, root=dataset_root, video_backend="pyav")
             log_message(logger, f"🚀 Pushing updated dataset '{repo_id}' to Hugging Face Hub...")
             updated_dataset.push_to_hub(tags=["TeLeRobot"])
             log_message(logger, f"✅ Dataset '{repo_id}' pushed successfully.")

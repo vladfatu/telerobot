@@ -2,6 +2,7 @@ import asyncio
 import json
 import ssl
 import threading
+import time
 from pathlib import Path
 import websockets
 
@@ -20,7 +21,7 @@ class WebSocketServer:
 
     def __init__(self, use_ssl: bool = True, cert_file: str = None, key_file: str = None):
         self.connected = False
-        self.last_observation = None
+        self._latest = None
         self._server = None
         self._loop = None
         self._thread = None
@@ -48,17 +49,26 @@ class WebSocketServer:
     def is_connected(self) -> bool:
         return self.connected
 
+    @property
+    def last_observation(self):
+        # A rate-limited arm must not keep chasing a lost headset's last target.
+        latest = self._latest
+        if latest is None or time.monotonic() - latest[0] > .25:
+            return None
+        return latest[1]
+
     async def on_observation_received(self, websocket):
         try:
             async for message in websocket:
-                self.last_observation = json.loads(message)
-                # print("📥 Observation received:", self.last_observation)
+                self._latest = (time.monotonic(), json.loads(message))
         except websockets.ConnectionClosedOK:
             print("🔌 Connection closed normally.")
         except websockets.ConnectionClosedError as e:
             print(f"⚠️ Connection closed with error: {e}")
         except Exception as e:
             print(f"❌ Unexpected error in handler: {e}")
+        finally:
+            self._latest = None
 
     async def start_websocket_server(self):
         protocol = "wss" if self.ssl_context else "ws"

@@ -26,15 +26,19 @@ const WebRTCManager = {
    * @param {HTMLVideoElement} videoElement - The video element to stream to
    * @returns {Promise<boolean>} True if connection was successful
    */
-  async connectToCamera(cameraName, videoElement) {
+  async connectToCamera(cameraName, videoElement, signal) {
+    let pc;
     try {
-      const pc = new RTCPeerConnection({
+      pc = new RTCPeerConnection({
         iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
       });
 
+      signal.addEventListener('abort', () => pc.close(), { once: true });
+      signal.throwIfAborted();
+
       pc.ontrack = (event) => {
         console.log(`Received track for camera: ${cameraName}`);
-        videoElement.srcObject = event.streams[0];
+        videoElement.srcObject = event.streams[0] || new MediaStream([event.track]);
         videoElement.play().catch(e => console.log('Autoplay prevented:', e));
       };
 
@@ -47,17 +51,36 @@ const WebRTCManager = {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
 
+      // Include gathered candidates without letting an unreachable STUN server stall LAN playback.
+      await new Promise(resolve => {
+        const timeout = setTimeout(finishGathering, 1500);
+        function finishGathering() {
+          clearTimeout(timeout);
+          pc.removeEventListener('icegatheringstatechange', checkGathering);
+          signal.removeEventListener('abort', finishGathering);
+          resolve();
+        }
+        function checkGathering() {
+          if (pc.iceGatheringState === 'complete') finishGathering();
+        }
+        pc.addEventListener('icegatheringstatechange', checkGathering);
+        signal.addEventListener('abort', finishGathering, { once: true });
+        checkGathering();
+      });
+
       // Send offer to server
       const response = await fetch(`${this.serverUrl}/offer`, {
         method: 'POST',
+        signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          sdp: offer.sdp,
-          type: offer.type,
+          sdp: pc.localDescription.sdp,
+          type: pc.localDescription.type,
           camera: cameraName
         })
       });
 
+      if (!response.ok) throw new Error(`Signaling returned HTTP ${response.status}`);
       const answer = await response.json();
       await pc.setRemoteDescription(new RTCSessionDescription(answer));
 
@@ -65,6 +88,8 @@ const WebRTCManager = {
       console.log(`Connected to camera: ${cameraName}`);
       return true;
     } catch (error) {
+      pc?.close();
+      if (signal.aborted) return false;
       console.error(`Failed to connect to camera ${cameraName}:`, error);
       return false;
     }

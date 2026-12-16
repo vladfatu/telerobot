@@ -1,6 +1,6 @@
 # TeLeRobot
 
-VR teleoperation for SO-ARM101 arms using a Meta Quest headset.
+Use a Meta Quest headset to teleoperate physical SO-ARM101 arms or simulate SO-ARM101 and Seeed Studio reBot B601 arms in MuJoCo.
 
 https://github.com/user-attachments/assets/666a8bd1-4923-46d0-863d-0c314d126301
 
@@ -8,7 +8,7 @@ https://github.com/user-attachments/assets/666a8bd1-4923-46d0-863d-0c314d126301
 
 - ### A Meta Quest headset 
 I only tested with Quest 3, but it should work with Quest 2 as well. If you have a different model and want to help support it, please open an issue or submit a PR!
-- ### Python 3.11+
+- ### Python 3.12+
 - ### [Poetry](https://python-poetry.org/) for dependency management:
 ```bash
 curl -sSL https://install.python-poetry.org | python3 -
@@ -30,14 +30,16 @@ mkdir -p ssl_cert && openssl req -x509 -newkey rsa:4096 -keyout ssl_cert/server.
 
 ## Configuration
 
-Telerobot requires a `config.yaml` file at the project root. Ready-made templates are provided in `examples/config/` — pick the one that matches your hardware:
+Telerobot reads `config.yaml` by default. You can also pass a YAML file with `telerobot run -c`. Pick a template from `examples/config/` for your setup.
 
 | Setup | Template |
 |---|---|
 | Single arm | `examples/config/single-arm.yaml` |
 | Dual arms (left + right) | `examples/config/dual-arms.yaml` |
+| SO101 simulation | `examples/config/simulation.yaml` |
+| reBot B601 simulation | `examples/config/rebot.yaml` |
 
-Copy the appropriate template and adjust it to your setup:
+For a hardware setup, copy the matching template to `config.yaml`.
 
 ```bash
 # Single arm
@@ -47,7 +49,79 @@ cp examples/config/single-arm.yaml config.yaml
 cp examples/config/dual-arms.yaml config.yaml
 ```
 
-### Port and camera index settings(mandatory)
+### Run in simulation
+
+The [simulation example](examples/config/simulation.yaml) sets `sim: true` and loads two SO101 arms and two movable blocks. Remove one arm entry for single-arm mode.
+
+```bash
+poetry install -E sim
+poetry run telerobot run -c examples/config/simulation.yaml
+```
+
+The [reBot example](examples/config/rebot.yaml) puts a B601-RS with the standard gripper on the right controller and a B601-DM with the soft gripper on the left. To try just the RS, remove the `left` entry.
+
+```bash
+poetry run telerobot run -c examples/config/rebot.yaml
+```
+
+With `sim: true`, choose each arm independently. You can also pair a reBot with an SO101.
+
+- Set `type: rebot` and specify `variant: rs` or `variant: dm`. Each uses its own geometry, masses, joint directions and limits.
+- Set `gripper: standard` (default) or `gripper: soft` on either variant. The [soft gripper model](src/telerobot/simulation/ReBot/README.md) uses compliant contacts and rigid fingers.
+- Each reBot reports `joint1.pos` through `joint6.pos` in degrees and `gripper.pos` from 0 (closed) to 100 (open). Use a separate dataset for each arm setup.
+
+Physical reBot control is not implemented. The loader rejects reBot arms when `sim` is false.
+
+Generate the TLS certificates above before launching. On headless Linux with EGL, prefix the launch command with `MUJOCO_GL=egl`.
+
+[Connect your headset](#connecting-the-headset), enter AR and press **Connect**. Hold the controller grip to move an arm. Use the joystick to open or close its gripper.
+
+- **MuJoCo** shows the tabletop from behind and above. **Cameras** shows the fixed and wrist feeds.
+- **Reset** restores the blocks immediately and moves each arm gradually back to its starting pose.
+- Add a [`dataset` section](#dataset-recording-settings-optional) to record camera feeds, joint observations, and actions. New recordings use software H.264.
+
+### Limit VR motion speed
+
+Set either or both limits under each arm in `config.yaml`. For example, these values request slow movement on the right arm.
+
+```yaml
+arms:
+  right:
+    type: rebot
+    variant: rs
+    max_ee_speed_m_s: 0.02
+    max_joint_speed_deg_s: 10
+```
+
+- `max_ee_speed_m_s` limits the straight-line distance from the measured tool position to the next commanded position. At 30 Hz, 0.02 m/s allows up to 0.67 mm per tick, including diagonal moves.
+- `max_joint_speed_deg_s` limits each arm joint, including wrist rotation. At 30 Hz, 10°/s allows up to 0.33° per tick. The gripper opening has its own `gripper_speed_factor`.
+- `end_effector_step_sizes` scales controller travel. Keep it unchanged to reach the same target more slowly. Without speed limits, `max_ee_step_m` rejects large target jumps. With limits enabled it sets an additional distance cap per tick.
+
+With limits enabled, hold the grip to keep approaching the target. Releasing it cancels the remaining motion. The server stops replaying controller packets after 250 ms without fresh input.
+
+These are VR position command limits. Actual motion depends on tracking, servo behavior and loop timing. They do not enforce physical motor speeds or apply to policy evaluation. Both settings require `use_degrees: true` (the default). Omit both to keep the original manual VR motion behavior.
+
+### Reset speed
+
+**Reset** and **Save Episode** return each arm to its starting pose in small steps, even when manual VR motion has no speed limits. The cameras keep streaming throughout the move.
+
+The default reset cap is **150°/s per joint**, or up to 5° per step at 30 Hz. To slow only the return, set `reset_joint_speed_deg_s` under the desired arm. This example limits the right arm to 60°/s.
+
+```yaml
+arms:
+  right:
+    type: rebot
+    variant: rs
+    reset_joint_speed_deg_s: 60
+```
+
+`max_joint_speed_deg_s` applies only to manual VR movement. Reset uses its own joint speed and still respects `max_ee_speed_m_s` and `max_ee_step_m`.
+
+Both arms ignore grip and joystick input until the last arm reaches home. The grippers hold their openings during the return. The joysticks work again immediately afterward. If you held a grip through reset, release it and squeeze again to move that arm from home.
+
+Legacy SO configurations with `use_degrees: false` use a fixed reset cap of 10 normalized units per second and cannot set a degree-based speed.
+
+### Hardware port and camera settings
 At minimum, update the `port` field(s) under `arms` to match your robot's serial port, and the `index` field(s) under `cameras` to match your connected cameras.
 
 #### Dataset recording settings (optional)
@@ -72,14 +146,14 @@ poetry run telerobot
 To use a custom config file:
 
 ```bash
-poetry run telerobot -c path/to/config.yaml
+poetry run telerobot run -c path/to/config.yaml
 ```
 
 https://github.com/user-attachments/assets/1990d541-111a-41ab-a6a5-b5ea5f172b12
 
 
 ## Calibration
-The first time you run telerobot, the arms will be in calibration mode. Follow the instructions in the terminal and move the arm to the middle of it's range and press enter. Then move each joint to the max and min positions and press enter. Do this for each arm.
+The first time you run telerobot with physical hardware, the arms will be in calibration mode. Follow the instructions in the terminal and move the arm to the middle of it's range and press enter. Then move each joint to the max and min positions and press enter. Do this for each arm.
 
 For a more detailed explanation of the calibration process, see [this video from LeRobot](https://huggingface.co/docs/lerobot/so101#calibration-video).
 

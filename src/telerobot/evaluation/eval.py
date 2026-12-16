@@ -4,14 +4,14 @@ from copy import copy
 
 import torch
 
-from lerobot.datasets.feature_utils import build_dataset_frame, hw_to_dataset_features
+from lerobot.common.control_utils import predict_action
+from lerobot.configs.policies import PreTrainedConfig
 from lerobot.policies.factory import get_policy_class, make_pre_post_processors
 from lerobot.policies.utils import make_robot_action, prepare_observation_for_inference
 from lerobot.processor import make_default_processors
-from lerobot.utils.control_utils import predict_action
-from lerobot.utils.device_utils import get_safe_torch_device
-from lerobot.configs.policies import PreTrainedConfig
 from lerobot.utils.constants import OBS_STR
+from lerobot.utils.device_utils import get_safe_torch_device
+from lerobot.utils.feature_utils import build_dataset_frame, hw_to_dataset_features
 from lerobot.utils.robot_utils import precise_sleep
 
 from telerobot.config import load_robot
@@ -239,7 +239,8 @@ def _run_episode_rtc(
         if action_values is None:
             continue
 
-        robot_action = make_robot_action(action_values, ds_features)
+        # The queue returns one unbatched action. LeRobot removes the batch axis.
+        robot_action = make_robot_action(action_values.unsqueeze(0), ds_features)
         action_to_send = robot_action_processor((robot_action, obs))
         robot.send_action(action_to_send)
 

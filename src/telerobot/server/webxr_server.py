@@ -10,7 +10,7 @@ from typing import Dict, Optional
 import cv2
 import numpy as np
 from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
-from aiortc.contrib.media import MediaPlayer
+from aiortc.contrib.media import MediaRelay
 from aiohttp import web, web_request
 from aiohttp_cors import setup as cors_setup, ResourceOptions
 import av
@@ -60,13 +60,15 @@ class WebXRServer:
         """Simple health check endpoint."""
         return web.json_response({"status": "ok", "cameras": list(self.camera_tracks.keys())})
 
-    def __init__(self, host: str = "0.0.0.0", port: int = 8765, ssl_context=None, dataset_configured: bool = False):
+    def __init__(self, host: str = "0.0.0.0", port: int = 8765, ssl_context=None, dataset_configured: bool = False, sim: bool = False):
         self.host = host
         self.port = port
         self.ssl_context = ssl_context
+        self.simulation_track = CameraStreamTrack("MuJoCo") if sim else None
         self.dataset_configured = dataset_configured
         self.app = web.Application()
         self.pcs: set = set()
+        self.relay = MediaRelay()
         self.camera_tracks: Dict[str, CameraStreamTrack] = {}
         
         # Setup CORS
@@ -82,6 +84,7 @@ class WebXRServer:
         self.app.router.add_get("/", self.index)
         self.app.router.add_post("/offer", self.offer)
         self.app.router.add_get("/cameras", self.get_cameras)
+        self.app.router.add_get("/camera-frame", self.get_camera_frame)
         self.app.router.add_get("/health", self.health_check)
         
         # Serve static files from web_ui folder (bundled in package)
@@ -119,6 +122,10 @@ class WebXRServer:
                 f'<script>window.telerobotConfig = '
                 f'{{ "datasetConfigured": {str(self.dataset_configured).lower()} }};</script>\n'
             )
+            if self.simulation_track is not None:
+                html_content = html_content.replace("<!-- Simulation panel -->",
+                    '<a-entity id="simulation-panel" position="1.60 1.15 0" '
+                    'video-panel="stream: MuJoCo; maxWidth: 1.4"></a-entity>')
             html_content = html_content.replace('<script src="js/websocket-manager.js"></script>',
                 config_script + '    <script src="js/websocket-manager.js"></script>')
             return web.Response(text=html_content, content_type='text/html')
@@ -133,6 +140,27 @@ class WebXRServer:
         """Return list of available cameras."""
         return web.json_response(list(self.camera_tracks.keys()))
     
+    def get_track(self, name):
+        if self.simulation_track is not None and name == self.simulation_track.camera_name:
+            return self.simulation_track
+        return self.camera_tracks.get(name)
+
+    async def get_camera_frame(self, request):
+        """Serve the latest frame to browsers that cannot play the WebRTC stream."""
+        track = self.get_track(request.query.get("camera"))
+        if track is None:
+            raise web.HTTPNotFound()
+        with track.frame_lock:
+            frame = track.current_frame
+        if frame is None:
+            return web.Response(status=204, headers={"Cache-Control": "no-store"})
+
+        success, jpeg = await asyncio.to_thread(cv2.imencode, ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if not success:
+            raise web.HTTPInternalServerError()
+        return web.Response(body=jpeg.tobytes(), content_type="image/jpeg",
+                            headers={"Cache-Control": "no-store"})
+
     async def offer(self, request):
         """Handle WebRTC offer."""
         params = await request.json()
@@ -148,13 +176,13 @@ class WebXRServer:
             self.logger.info(f"Connection state for {camera_name}: {pc.connectionState}")
             if pc.connectionState == "failed":
                 await pc.close()
-                if pc in self.pcs:
-                    self.pcs.discard(pc)
-        
-        # Add video track
-        if camera_name in self.camera_tracks:
-            pc.addTrack(self.camera_tracks[camera_name])
-        
+            if pc.connectionState == "closed":
+                self.pcs.discard(pc)
+
+        track = self.get_track(camera_name)
+        if track is not None:
+            pc.addTrack(self.relay.subscribe(track, buffered=False))
+
         await pc.setRemoteDescription(offer)
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
@@ -170,6 +198,9 @@ class WebXRServer:
         # Add middleware for better request logging
         @web.middleware
         async def logging_middleware(request, handler):
+            if request.path == "/camera-frame":
+                return await handler(request)
+
             start_time = time.time()
             try:
                 self.logger.info(f"Incoming request: {request.method} {request.path} from {request.remote}")
@@ -187,7 +218,7 @@ class WebXRServer:
         # Add the middleware to the app
         self.app.middlewares.append(logging_middleware)
         
-        runner = web.AppRunner(self.app)
+        runner = web.AppRunner(self.app, access_log=None)
         await runner.setup()
         
         # Create site with or without SSL
@@ -232,7 +263,7 @@ def create_ssl_context(cert_file: str, key_file: str):
     return ssl_context
 
 
-def create_webxr_server(camera_names, use_https=False, cert_file=None, key_file=None, dataset_configured: bool = False) -> WebXRServer:
+def create_webxr_server(camera_names, use_https=False, cert_file=None, key_file=None, dataset_configured: bool = False, sim: bool = False) -> WebXRServer:
     """Create and configure the WebXR server."""
     ssl_context = None
     
@@ -248,7 +279,7 @@ def create_webxr_server(camera_names, use_https=False, cert_file=None, key_file=
         ssl_context = create_ssl_context(cert_file, key_file)
         print(f"✅ SSL enabled with {cert_file}")
     
-    server = WebXRServer(ssl_context=ssl_context, dataset_configured=dataset_configured)
+    server = WebXRServer(ssl_context=ssl_context, dataset_configured=dataset_configured, sim=sim)
     
     # Add your camera streams
     for camera_name in camera_names:
@@ -257,7 +288,7 @@ def create_webxr_server(camera_names, use_https=False, cert_file=None, key_file=
     return server
 
 
-def setup_webxr_server(robot, logger, dataset_configured: bool = False):
+def setup_webxr_server(robot, logger, dataset_configured: bool = False, sim: bool = False):
     """Initialize and start the WebXR server in a background thread."""
     use_https = True  # Set to False for HTTP
     cert_file = "ssl_cert/server.crt"
@@ -269,6 +300,7 @@ def setup_webxr_server(robot, logger, dataset_configured: bool = False):
         cert_file=cert_file,
         key_file=key_file,
         dataset_configured=dataset_configured,
+        sim=sim,
     )
 
     server_thread = threading.Thread(target=camera_server.run_in_thread, daemon=True)

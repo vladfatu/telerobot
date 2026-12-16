@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from lerobot.utils.robot_utils import precise_sleep
-from lerobot.utils.visualization_utils import init_rerun, log_rerun_data  # noqa: F401 (imported conditionally)
+from lerobot.utils.rerun_visualization import init_rerun, log_rerun_data
 
 from telerobot.config import load_robot
 from telerobot.controller import build_controller
@@ -24,7 +24,7 @@ DEFAULT_CONFIG_PATH = str(Path(__file__).parent.parent.parent / "config.yaml")
 def main():
     logger = get_logger()
 
-    parser = argparse.ArgumentParser(description="Telerobot — VR teleoperation for SO-ARM101")
+    parser = argparse.ArgumentParser(description="Telerobot — VR teleoperation for SO-ARM101 and simulated reBot arms")
     subparsers = parser.add_subparsers(dest="command")
 
     # --- run (default) ---
@@ -135,7 +135,7 @@ def main():
     config_path = getattr(args, "config", DEFAULT_CONFIG_PATH)
     duo_robot, cfg = load_robot(config_path)
 
-    camera_server = setup_webxr_server(duo_robot, logger, dataset_configured=cfg.dataset is not None)
+    camera_server = setup_webxr_server(duo_robot, logger, dataset_configured=cfg.dataset is not None, sim=cfg.sim)
     teleop_device = setup_websocket_server()
 
     controller = build_controller(duo_robot, cfg)
@@ -159,11 +159,15 @@ def main():
 
     log_message(logger, "Starting teleop loop. Connect your VR headset to teleoperate the robot...")
     loop_count = 0
+    reset_active = False
 
     try:
         while True:
             t0 = time.perf_counter()
             t_control = t_rerun = t_dataset = None  # TODO: Remove timing debug
+
+            if cfg.sim:
+                duo_robot.step()
 
             # Get teleop action
             vr_obs = teleop_device.last_observation
@@ -174,9 +178,16 @@ def main():
             else:
                 action_str = vr_obs.get('action', 'none')
 
-                if action_str == 'reset' and not controller.has_initial_position:
+                # The headset repeats the action until the button timer expires.
+                reset_requested = action_str == 'reset'
+                reset_started = reset_requested and not reset_active
+                reset_active = reset_requested
+
+                # Start once, then keep processing fresh poses during the button timer.
+                if reset_started:
                     controller.reset()
-                elif action_str == 'start_episode' and not recording:
+
+                if action_str == 'start_episode' and not recording:
                     # Begin a new recording episode (no-op if already recording)
                     log_message(logger, f"🔴 Recording episode {dataset.num_episodes if dataset else '?'}...")
                     recording = True
@@ -195,7 +206,8 @@ def main():
                     dataset = setup_dataset(duo_robot, cfg, logger)
                     recording = False
                     finalized_dataset = True
-                else:
+                elif all(vr_obs.get(side) is not None for side in cfg.arms):
+                    resetting = bool(controller.reset_targets)
                     result = controller.process_vr_observation(vr_obs)
                     t_control = time.perf_counter()  # TODO: Remove timing debug
 
@@ -212,13 +224,16 @@ def main():
 
                         t_rerun = time.perf_counter()  # TODO: Remove timing debug
 
-                        if recording:
+                        if recording and not reset_requested and not resetting:
                             record_step(dataset, cfg, obs, action)
 
             # Always stream cameras — reuse obs frames when available, otherwise read directly
             for cam_name, cam in duo_robot.cameras.items():
                 frame = camera_frames.get(cam_name) if camera_frames else cam.async_read()
-                camera_server.update_camera_frame(cam_name, frame)
+                # MuJoCo observations are RGB. The streaming tracks accept BGR.
+                camera_server.update_camera_frame(cam_name, frame[:, :, ::-1] if cfg.sim else frame)
+            if cfg.sim:
+                camera_server.simulation_track.update_frame(duo_robot.render("overview")[:, :, ::-1])
 
             t_camera = time.perf_counter()  # TODO: Remove timing debug
 
@@ -230,6 +245,8 @@ def main():
     except KeyboardInterrupt:
         log_message(logger, "\nStopping teleop...")
     finally:
+        if cfg.sim:
+            duo_robot.disconnect()
         # Skip pushing to Hub if save_dataset already did it and no new episodes
         # were recorded since then (finalized_dataset=True means no start_episode fired).
         finalize_dataset(dataset, push_to_hub and not finalized_dataset, logger)

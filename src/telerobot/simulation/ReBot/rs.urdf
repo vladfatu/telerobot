@@ -1,0 +1,372 @@
+<robot name="ReBot_Arm_RS">
+  <!-- Seeed Studio reBot, adapted 2026-12-14 for TeLeRobot. See README.md and LICENSE. -->
+  <material name="rs_base_black">
+    <color rgba="0.055 0.065 0.060 1" />
+  </material>
+  <material name="rs_anodized_silver">
+    <color rgba="0.720 0.760 0.730 1" />
+  </material>
+  <material name="rs_motor_black">
+    <color rgba="0.045 0.052 0.049 1" />
+  </material>
+  <material name="rs_pla_black">
+    <color rgba="0.090 0.106 0.102 1" />
+  </material>
+  <material name="rs_seeed_green">
+    <color rgba="0.725 0.835 0.118 1" />
+  </material>
+  <material name="rs_wordmark_black">
+    <color rgba="0.010 0.012 0.011 1" />
+  </material>
+  <material name="matte_black">
+    <color rgba="0.066667 0.074510 0.070588 1" />
+  </material>
+  <material name="gripper_carriage_grey">
+    <color rgba="0.239 0.278 0.271 1" />
+  </material>
+  <material name="anodized_grey">
+    <color rgba="0.831373 0.847059 0.831373 1" />
+  </material>
+  <link name="base_link">
+    <inertial>
+      <origin xyz="2.87641888266442E-06 -0.000122302488725115 0.0243376121934547" rpy="0 0 0" />
+      <mass value="1.2013" />
+      <inertia ixx="0.00133040" ixy="0.00000001" ixz="0.00000000" iyy="0.00213119" iyz="0.00000000" izz="0.00275877" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_base_link.stl" />
+      </geometry>
+      <material name="rs_base_black">
+        </material>
+    </visual>
+  </link>
+  <link name="link1">
+    <inertial>
+      <origin xyz="0.00817652280320541 0.00122584211922395 0.0331419658967293" rpy="0 0 0" />
+      <mass value="0.4658" />
+      <inertia ixx="0.00025207" ixy="0.00000000" ixz="-0.00002832" iyy="0.00015464" iyz="0.00000000" izz="0.00023416" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_link1.stl" />
+      </geometry>
+      <material name="rs_anodized_silver">
+        </material>
+    </visual>
+  </link>
+  <joint name="joint1" type="revolute">
+    <origin xyz="-0.00034283 -0.00098683 0.075" rpy="0 0 0" />
+    <parent link="base_link" />
+    <child link="link1" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-2.8" upper="2.8" effort="36" velocity="50" />
+  </joint>
+  <link name="link2">
+    <inertial>
+      <origin xyz="-0.0646343092625248 0.0202916447981769 -0.0271551938501484" rpy="0 0 0" />
+      <mass value="1.9641" />
+      <inertia ixx="0.00073374" ixy="-0.00000043" ixz="0.00000851" iyy="0.01255987" iyz="0.00000128" izz="0.01281387" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_motor_2_3.stl" />
+      </geometry>
+      <material name="rs_motor_black">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_cnc2.stl" />
+      </geometry>
+      <material name="rs_anodized_silver">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_pla2_black.stl" />
+      </geometry>
+      <material name="rs_pla_black">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_pla2_green.stl" />
+      </geometry>
+      <material name="rs_seeed_green">
+        </material>
+    </visual>
+  </link>
+  <joint name="joint2" type="revolute">
+    <origin xyz="0.020343 0.027237 0.07" rpy="-1.5708 0 0" />
+    <parent link="link1" />
+    <child link="link2" />
+    <axis xyz="0 0 1" />
+    <limit lower="0" upper="3.14" effort="36" velocity="50" />
+  </joint>
+  <link name="link3">
+    <inertial>
+      <origin xyz="0.0865212554477486 -0.0398286864925187 -0.0271068687716704" rpy="0 0 0" />
+      <mass value="1.0273" />
+      <inertia ixx="0.00046807" ixy="-0.00003456" ixz="-0.00004260" iyy="0.00632695" iyz="0.00000006" izz="0.00648221" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_cnc3.stl" />
+      </geometry>
+      <material name="rs_anodized_silver">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_motor_4.stl" />
+      </geometry>
+      <material name="rs_motor_black">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_pla3_black_without_seeed_badge.stl" />
+      </geometry>
+      <material name="rs_pla_black">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_pla3_seeed_badge_with_counters.stl" />
+      </geometry>
+      <material name="rs_seeed_green">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_pla3_seeed_wordmark_backing.stl" />
+      </geometry>
+      <material name="rs_wordmark_black">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_pla3_green.stl" />
+      </geometry>
+      <material name="rs_seeed_green">
+        </material>
+    </visual>
+  </link>
+  <joint name="joint3" type="revolute">
+    <origin xyz="-0.236 0 0" rpy="0 0 0" />
+    <parent link="link2" />
+    <child link="link3" />
+    <axis xyz="0 0 -1" />
+    <limit lower="0" upper="3.14" effort="36" velocity="50" />
+  </joint>
+  <link name="link4">
+    <inertial>
+      <origin xyz="0.0379557618417933 -0.031245154939458 -0.0314111924918381" rpy="0 0 0" />
+      <mass value="0.6781" />
+      <inertia ixx="0.00045986" ixy="0.00024219" ixz="-0.0" iyy="0.00075258" iyz="-0.0" izz="0.00066742" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_motor_5.stl" />
+      </geometry>
+      <material name="rs_motor_black">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_cnc4.stl" />
+      </geometry>
+      <material name="rs_anodized_silver">
+        </material>
+    </visual>
+  </link>
+  <joint name="joint4" type="revolute">
+    <origin xyz="0.228 -0.072746 0.0045" rpy="0 0 0" />
+    <parent link="link3" />
+    <child link="link4" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-1.57" upper="1.57" effort="14" velocity="40" />
+  </joint>
+  <link name="link5">
+    <inertial>
+      <origin xyz="-0.00618756488694402 -0.0116402460850124 0.0380487481818926" rpy="0 0 0" />
+      <mass value="0.5341" />
+      <inertia ixx="7.34238025911107E-05" ixy="1.35700947009798E-08" ixz="-8.58146433770359E-07" iyy="5.5153884237714E-05" iyz="-1.32742144977931E-08" izz="5.29920095811017E-05" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_motor_6.stl" />
+      </geometry>
+      <material name="rs_motor_black">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_cnc5.stl" />
+      </geometry>
+      <material name="rs_anodized_silver">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_pla5_green.stl" />
+      </geometry>
+      <material name="rs_seeed_green">
+        </material>
+    </visual>
+  </link>
+  <joint name="joint5" type="revolute">
+    <origin xyz="0.087 -0.048 -0.03075" rpy="-1.5708 0 0" />
+    <parent link="link4" />
+    <child link="link5" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-1.57" upper="1.57" effort="14" velocity="40" />
+  </joint>
+  <link name="link6">
+    <inertial>
+      <origin xyz="1.80196022567525E-05 2.48334592051007E-08 0.00434805764057547" rpy="0 0 0" />
+      <mass value="0.1" />
+      <inertia ixx="4.42273835852359E-06" ixy="3.16758463739482E-12" ixz="1.51852818442002E-10" iyy="4.37185522080034E-06" iyz="-2.21864017603015E-12" izz="8.54299378942051E-06" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_link6.stl" />
+      </geometry>
+      <material name="rs_motor_black">
+        </material>
+    </visual>
+  </link>
+  <joint name="joint6" type="revolute">
+    <origin xyz="0.0365 0 0.048" rpy="0 1.5708 0" />
+    <parent link="link5" />
+    <child link="link6" />
+    <axis xyz="0 0 -1" />
+    <limit lower="-3.14" upper="3.14" effort="14" velocity="40" />
+  </joint>
+  <link name="palm">
+    <inertial>
+      <origin xyz="-0.107557036628663 0.00548442992350182 0.00734754100475039" rpy="0 0 0" />
+      <mass value="0.4678" />
+      <inertia ixx="0.00037354" ixy="-0.00000011" ixz="0.00000050" iyy="0.00015830" iyz="0.00000348" izz="0.00045353" />
+    </inertial>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_pla7_green.stl" />
+      </geometry>
+      <material name="rs_seeed_green">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_cnc7.stl" />
+      </geometry>
+      <material name="rs_anodized_silver">
+        </material>
+    </visual>
+    <visual>
+      <geometry>
+        <mesh filename="assets/rs_motor_7.stl" />
+      </geometry>
+      <material name="rs_motor_black">
+        </material>
+    </visual>
+  </link>
+  <joint name="j_gripper_end" type="fixed">
+    <origin xyz="0 0 0.16621" rpy="3.1416 -1.5708 0" />
+    <parent link="link6" />
+    <child link="palm" />
+    <axis xyz="0 0 0" />
+  </joint>
+  <link name="finger_left_link">
+    <inertial>
+      <origin xyz="-0.06977348246 0.008873565107 0.003629107093" rpy="0 0 0" />
+      <mass value="0.0559" />
+      <inertia ixx="2.840092016e-05" ixy="-3.744740801e-06" ixz="3.109543825e-06" iyy="2.038803338e-05" iyz="4.00238964e-06" izz="3.431763831e-05" />
+    </inertial>
+    <visual name="finger_left_body">
+      <geometry>
+        <mesh filename="assets/left_finger.stl" />
+      </geometry>
+      <material name="matte_black">
+        </material>
+    </visual>
+    <visual name="finger_left_carriage">
+      <geometry>
+        <mesh filename="assets/left_finger_carriage_grey.stl" />
+      </geometry>
+      <material name="gripper_carriage_grey">
+        </material>
+    </visual>
+    <visual name="finger_left_travel_stop">
+      <geometry>
+        <mesh filename="assets/left_finger_travel_stop_yellow.stl" />
+      </geometry>
+      <material name="rs_seeed_green">
+        </material>
+    </visual>
+    <visual name="finger_left_crossed_rack">
+      <geometry>
+        <mesh filename="assets/left_finger_rack_metal.stl" />
+      </geometry>
+      <material name="anodized_grey">
+        </material>
+    </visual>
+  </link>
+  <joint name="gripper" type="prismatic">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="palm" />
+    <child link="finger_left_link" />
+    <axis xyz="0 1 0" />
+    <limit lower="0" upper="0.05" effort="8" velocity="0.08" />
+  </joint>
+  <link name="finger_right_link">
+    <inertial>
+      <origin xyz="-0.06973082816 -0.009006251259 -0.003512765964" rpy="0 0 0" />
+      <mass value="0.0559" />
+      <inertia ixx="2.842436227e-05" ixy="3.736926924e-06" ixz="-3.102547418e-06" iyy="2.037253503e-05" iyz="4.071671987e-06" izz="3.419509349e-05" />
+    </inertial>
+    <visual name="finger_right_body">
+      <geometry>
+        <mesh filename="assets/right_finger.stl" />
+      </geometry>
+      <material name="matte_black">
+        </material>
+    </visual>
+    <visual name="finger_right_carriage">
+      <geometry>
+        <mesh filename="assets/right_finger_carriage_grey.stl" />
+      </geometry>
+      <material name="gripper_carriage_grey">
+        </material>
+    </visual>
+    <visual name="finger_right_travel_stop">
+      <geometry>
+        <mesh filename="assets/right_finger_travel_stop_yellow.stl" />
+      </geometry>
+      <material name="rs_seeed_green">
+        </material>
+    </visual>
+    <visual name="finger_right_crossed_rack">
+      <geometry>
+        <mesh filename="assets/right_finger_rack_metal.stl" />
+      </geometry>
+      <material name="anodized_grey">
+        </material>
+    </visual>
+  </link>
+  <joint name="gripper_mirror" type="prismatic">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="palm" />
+    <child link="finger_right_link" />
+    <axis xyz="0 -1 0" />
+    <limit lower="0" upper="0.05" effort="8" velocity="0.08" />
+  </joint>
+  <link name="gripper_frame_link" />
+  <joint name="gripper_frame_joint" type="fixed">
+    <parent link="palm" />
+    <child link="gripper_frame_link" />
+    <!-- VR tool axes in the palm frame: X down, Y left, Z forward. -->
+    <origin xyz="0 0 0" rpy="0 1.57079633 0" />
+  </joint>
+</robot>
