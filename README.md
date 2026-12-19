@@ -1,6 +1,6 @@
 # TeLeRobot
 
-Use a Meta Quest headset to teleoperate physical SO-ARM101 arms or simulate SO-ARM101 and Seeed Studio reBot B601 arms in MuJoCo.
+Use a Meta Quest headset to teleoperate SO-ARM101 and Seeed Studio reBot B601 (RS or DM) arms on hardware or in MuJoCo.
 
 https://github.com/user-attachments/assets/666a8bd1-4923-46d0-863d-0c314d126301
 
@@ -34,8 +34,9 @@ Telerobot reads `config.yaml` by default. You can also pass a YAML file with `te
 
 | Setup | Template |
 |---|---|
-| Single arm | `examples/config/single-arm.yaml` |
-| Dual arms (left + right) | `examples/config/dual-arms.yaml` |
+| Single SO arm | `examples/config/single-arm.yaml` |
+| Dual SO arms (left + right) | `examples/config/dual-arms.yaml` |
+| [Physical reBot B601](#physical-rebot-b601) | `examples/config/rebot-real.yaml` |
 | SO101 simulation | `examples/config/simulation.yaml` |
 | reBot B601 simulation | `examples/config/rebot.yaml` |
 
@@ -48,6 +49,22 @@ cp examples/config/single-arm.yaml config.yaml
 # Dual arms
 cp examples/config/dual-arms.yaml config.yaml
 ```
+
+### Physical reBot B601
+
+The [real-arm example](examples/config/rebot-real.yaml) starts with a single right-hand RS and no cameras. It uses LeRobot 0.7.1's built-in B601 followers. The project already includes the `rebot` extra. Follow the [first-run calibration steps](#rebot-b601-first-run) before starting VR.
+
+- For RS, set `variant: rs` and use a native CAN channel such as `port: can0`.
+- For DM, set `variant: dm` and use the Damiao serial bridge, typically `port: /dev/ttyACM0`. For native CAN, also set `can_adapter: socketcan` and use a CAN channel.
+- For two arms, enable the second block and use separate ports or channels. Both sides can be RS, both DM, or one of each. Pairing an SO arm with a reBot is available in simulation only.
+- The example uses the default manual limits of 20 cm/s and 100°/s per joint. It sets reset speed separately to 10°/s. The gripper command changes by up to 1% of its range per tick at full stick. The `gripper` model selection affects simulation only. LeRobot chooses the physical gripper control mode from the motor family.
+- Record hardware episodes separately from simulation. Hardware datasets use LeRobot's named joints and public angles, including `gripper.pos` from 0° closed to −270° open. Dual arms add `left_` and `right_` prefixes.
+
+#### Gravity compensation for VR
+
+The physical example enables `gravity_compensation: true` under the arm. Existing configurations default to `false`. Use this only with a calibrated B601 mounted upright on a level surface. Secure the base, clear the workspace, support the arm and start with an empty gripper. The setting takes effect as soon as the server starts holding the arm, even before a headset connects.
+
+MuJoCo already compensates for gravity. On hardware, TeLeRobot uses LeRobot's gravity model and the measured joint angles to add a holding torque to the six MIT motor commands. This includes idle holds and reset. The model assumes the stock arm and gripper mass. Extra payloads, different tooling or incorrect calibration can cause drift. Test a small lift first and stop if motion is unexpected. See [Seeed's guide to MIT control and gravity compensation](https://wiki.seeedstudio.com/rebot_arm_b601_rs_pinocchio_meshcat/).
 
 ### Run in simulation
 
@@ -70,8 +87,6 @@ With `sim: true`, choose each arm independently. You can also pair a reBot with 
 - Set `gripper: standard` (default) or `gripper: soft` on either variant. The [soft gripper model](src/telerobot/simulation/ReBot/README.md) uses compliant contacts and rigid fingers.
 - Each reBot reports `joint1.pos` through `joint6.pos` in degrees and `gripper.pos` from 0 (closed) to 100 (open). Use a separate dataset for each arm setup.
 
-Physical reBot control is not implemented. The loader rejects reBot arms when `sim` is false.
-
 Generate the TLS certificates above before launching. On headless Linux with EGL, prefix the launch command with `MUJOCO_GL=egl`.
 
 [Connect your headset](#connecting-the-headset), enter AR and press **Connect**. Hold the controller grip to move an arm. Use the joystick to open or close its gripper.
@@ -82,24 +97,28 @@ Generate the TLS certificates above before launching. On headless Linux with EGL
 
 ### Limit VR motion speed
 
-Set either or both limits under each arm in `config.yaml`. For example, these values request slow movement on the right arm.
+Real and simulated arms using degrees default to **20 cm/s at the tool** and **100°/s per joint**. Override either value under each arm in `config.yaml`. An omitted setting keeps its default.
 
 ```yaml
 arms:
   right:
     type: rebot
     variant: rs
-    max_ee_speed_m_s: 0.02
-    max_joint_speed_deg_s: 10
+    max_ee_speed_m_s: 0.20
+    max_joint_speed_deg_s: 100
 ```
 
-- `max_ee_speed_m_s` limits the straight-line distance from the measured tool position to the next commanded position. At 30 Hz, 0.02 m/s allows up to 0.67 mm per tick, including diagonal moves.
-- `max_joint_speed_deg_s` limits each arm joint, including wrist rotation. At 30 Hz, 10°/s allows up to 0.33° per tick. The gripper opening has its own `gripper_speed_factor`.
+- `max_ee_speed_m_s` limits the straight-line distance from the measured tool position to the next commanded position. At 30 Hz, 0.20 m/s allows up to 6.67 mm per tick, including diagonal moves.
+- `max_joint_speed_deg_s` limits each arm joint, including wrist rotation. At 30 Hz, 100°/s allows up to 3.33° per tick. The gripper opening has its own `gripper_speed_factor`.
 - `end_effector_step_sizes` scales controller travel. Keep it unchanged to reach the same target more slowly. Without speed limits, `max_ee_step_m` rejects large target jumps. With limits enabled it sets an additional distance cap per tick.
+
+Manual movement and reset both calculate each step from the measured joint positions. If any joint would exceed its speed limit, the controller scales all joint movements by the same factor. A stalled joint cannot accumulate a larger command over successive ticks. Reset has its own speed setting.
+
+On a physical reBot, a very small step may provide too little corrective torque if the gravity model differs from the actual load. The arm can sag even during an upward command. Test with an empty gripper and stop if movement is unexpected.
 
 With limits enabled, hold the grip to keep approaching the target. Releasing it cancels the remaining motion. The server stops replaying controller packets after 250 ms without fresh input.
 
-These are VR position command limits. Actual motion depends on tracking, servo behavior and loop timing. They do not enforce physical motor speeds or apply to policy evaluation. Both settings require `use_degrees: true` (the default). Omit both to keep the original manual VR motion behavior.
+These are VR position command limits. Actual motion depends on tracking, servo behavior and loop timing. They do not enforce physical motor speeds or apply to policy evaluation. Both settings require `use_degrees: true` (the default). Legacy SO arms using normalized units skip these defaults.
 
 ### Reset speed
 
@@ -117,12 +136,14 @@ arms:
 
 `max_joint_speed_deg_s` applies only to manual VR movement. Reset uses its own joint speed and still respects `max_ee_speed_m_s` and `max_ee_step_m`.
 
-Both arms ignore grip and joystick input until the last arm reaches home. The grippers hold their openings during the return. The joysticks work again immediately afterward. If you held a grip through reset, release it and squeeze again to move that arm from home.
+Both arms ignore grip and joystick input until the last arm reaches home. A physical reBot can also finish reset when all six joints stay within 2° of their starting angles for 0.25 seconds. This allows for small offsets under load. A joint outside that range restarts the settling timer.
+
+The grippers hold their openings during the return. The joysticks work again immediately afterward. If you held a grip through reset, release it and squeeze again to move that arm from home.
 
 Legacy SO configurations with `use_degrees: false` use a fixed reset cap of 10 normalized units per second and cannot set a degree-based speed.
 
 ### Hardware port and camera settings
-At minimum, update the `port` field(s) under `arms` to match your robot's serial port, and the `index` field(s) under `cameras` to match your connected cameras.
+At minimum, update the `port` field(s) under `arms` to match your robot's serial port or CAN channel, and the `index` field(s) under `cameras` to match your connected cameras.
 
 #### Dataset recording settings (optional)
 To record episodes to a LeRobot dataset, uncomment the `dataset` section and update the fields as follows:
@@ -153,9 +174,49 @@ https://github.com/user-attachments/assets/1990d541-111a-41ab-a6a5-b5ea5f172b12
 
 
 ## Calibration
-The first time you run telerobot with physical hardware, the arms will be in calibration mode. Follow the instructions in the terminal and move the arm to the middle of it's range and press enter. Then move each joint to the max and min positions and press enter. Do this for each arm.
 
-For a more detailed explanation of the calibration process, see [this video from LeRobot](https://huggingface.co/docs/lerobot/so101#calibration-video).
+### reBot B601 first run
+
+Secure the base, clear the workspace and support the arm whenever torque is off, including during calibration and shutdown. Check wiring and motor setup using Seeed's [RS guide](https://wiki.seeedstudio.com/rebot_b601_rs_getting_started/) or [DM guide](https://wiki.seeedstudio.com/rebot_arm_b601_dm_lerobot/). The commands here use the [built-in LeRobot follower](https://huggingface.co/docs/lerobot/main/rebot_b601#calibration). VR replaces the leader arm.
+
+**1. Prepare the interface.** For RS on Linux, confirm the adapter name and bring it up at 1 Mbps. Replace `can0` throughout if your adapter uses a different name. Repeat this setup whenever the interface loses its configuration.
+
+```bash
+sudo ip link set can0 down
+sudo ip link set can0 type can bitrate 1000000
+sudo ip link set can0 up
+ip -details link show can0
+```
+
+For DM with the serial bridge, skip the CAN commands and identify the port with `poetry run lerobot-find-port`.
+
+**2. Calibrate each follower once.** The calibration ID is the YAML `robot.id` plus `_right` or `_left`. Keep that ID stable for the same physical arm. Choose a new ID if you replace it. The example's right RS uses this command.
+
+```bash
+poetry run lerobot-calibrate --robot.type=rebot_b601_follower \
+  --robot.motor_family=rs --robot.port=can0 --robot.id=rebot_b601_right
+```
+
+For the optional left DM in the example, use the following command.
+
+```bash
+poetry run lerobot-calibrate --robot.type=rebot_b601_follower \
+  --robot.motor_family=dm --robot.port=/dev/ttyACM0 --robot.id=rebot_b601_left
+```
+
+At the zero prompt, support the arm and match the [folded follower zero pose](https://files.seeedstudio.com/wiki/robotics/projects/lerobot/b601dm_zeroposition.jpg) with the empty gripper fully closed. LeRobot uses this pose for both variants. **Press Enter only when all joints are correctly positioned and still.** This sets zero on all seven motors. There is no joint range sweep. If a calibration exists, Enter reuses it and `c` starts recalibration.
+
+**3. Start VR.** Keep the arm supported at the intended starting pose and release the controller grip and stick before connecting.
+
+```bash
+poetry run telerobot run -c examples/config/rebot-real.yaml
+```
+
+LeRobot prompts for calibration on connection if the matching file is missing. TeLeRobot uses the pose measured at startup as the reset target. If a reading exceeds LeRobot's limits by more than 0.2°, startup stops. Check the physical pose, variant and calibration. Verify joint directions with small movements first. The [command limits](#limit-vr-motion-speed) cannot guarantee physical speed or prevent gravity-induced movement. Support the arm before stopping with Ctrl+C, which releases torque.
+
+### SO-ARM101
+
+On the first connection, follow the terminal prompts to center the arm and then move each joint through its range. Repeat for each SO arm. See the [LeRobot SO101 calibration video](https://huggingface.co/docs/lerobot/so101#calibration-video).
 
 ## Network Setup
 

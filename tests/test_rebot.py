@@ -20,7 +20,7 @@ class RebotTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.yaml"
             for sim, options, error in (
-                ("false", "variant: rs", "sim: true"),
+                ("false", "variant: rs", "port"),
                 ("true", "variant: unknown", "variant"),
                 ("true", "variant: rs, gripper: unknown", "gripper"),
             ):
@@ -31,8 +31,9 @@ class RebotTests(unittest.TestCase):
 
     def test_dual_arm_vr_and_reset(self):
         robot, cfg = load_robot(EXAMPLES / "rebot.yaml")
-        # A lower manual joint limit must not slow down the return.
+        # Isolate the reset joint cap from the shared Cartesian cap.
         cfg.arms["left"].max_joint_speed_deg_s = 40
+        cfg.arms["left"].max_ee_speed_m_s = 1.5
         controller = build_controller(robot, cfg)
         start = robot.joint_observation()
         robot.reset()

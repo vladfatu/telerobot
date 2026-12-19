@@ -1,0 +1,38 @@
+# Real Seeed Studio reBot B601. Start with one right-hand RS and no cameras.
+sim: false
+
+robot:
+  id: rebot_b601  # LeRobot calibration IDs are rebot_b601_right and rebot_b601_left
+  fps: 30
+  use_rerun: false
+
+# cameras:
+#   main: { index: 0, width: 640, height: 480, fps: 30 }
+
+arms:
+  right:
+    type: rebot
+    variant: rs
+    port: can0  # Linux SocketCAN at 1 Mbps
+    # Enable only for a calibrated arm mounted upright on a level surface.
+    gravity_compensation: true
+    # cameras: [main]
+    end_effector_step_sizes: { x: 0.8, y: 0.8, z: 0.8 }
+    max_ee_speed_m_s: 0.20  # 20 cm/s
+    max_joint_speed_deg_s: 100
+    reset_joint_speed_deg_s: 10
+    gripper_speed_factor: 1.0  # percent of travel per tick at full stick
+
+  # For a second arm, uncomment this block. For DM alone, replace the RS
+  # block with this one and choose the controller side you want.
+  # left:
+  #   type: rebot
+  #   variant: dm
+  #   port: /dev/ttyACM0  # Damiao serial bridge
+  #   # For native CAN instead, use can_adapter: socketcan and port: can1.
+  #   end_effector_step_sizes: { x: 0.8, y: 0.8, z: 0.8 }
+  #   gravity_compensation: true
+  #   max_ee_speed_m_s: 0.20
+  #   max_joint_speed_deg_s: 100
+  #   reset_joint_speed_deg_s: 10
+  #   gripper_speed_factor: 1.0

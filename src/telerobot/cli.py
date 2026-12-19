@@ -24,7 +24,7 @@ DEFAULT_CONFIG_PATH = str(Path(__file__).parent.parent.parent / "config.yaml")
 def main():
     logger = get_logger()
 
-    parser = argparse.ArgumentParser(description="Telerobot — VR teleoperation for SO-ARM101 and simulated reBot arms")
+    parser = argparse.ArgumentParser(description="Telerobot — VR teleoperation for SO-ARM101 and reBot B601 arms")
     subparsers = parser.add_subparsers(dest="command")
 
     # --- run (default) ---
@@ -141,27 +141,33 @@ def main():
     controller = build_controller(duo_robot, cfg)
     dataset = setup_dataset(duo_robot, cfg, logger)
 
-    # Connect to the robot
-    duo_robot.connect()
-
-    # Init rerun viewer (optional)
-    if cfg.use_rerun:
-        init_rerun(session_name="vr_lerobot_teleop")
-
-    if not duo_robot.is_connected or not teleop_device.is_connected:
-        raise ValueError("Robot or teleop is not connected!")
-
-    controller.capture_initial_observations()
+    camera_keys = {name: name for name in duo_robot.cameras}
+    if not cfg.sim and len(cfg.arms) == 2:
+        # Bimanual followers prefix per-arm observation keys only.
+        camera_keys = {name: f"{side}_{name}" for side, arm in cfg.arms.items() for name in arm.cameras}
 
     recording = False
     finalized_dataset = False
     push_to_hub = cfg.dataset.push_to_hub if cfg.dataset else False
 
-    log_message(logger, "Starting teleop loop. Connect your VR headset to teleoperate the robot...")
-    loop_count = 0
-    reset_active = False
-
     try:
+        if controller.gravity:
+            log_message(logger, "reBot gravity compensation enabled. Keep the arm supported during startup.")
+        duo_robot.connect()
+
+        # Init rerun viewer (optional)
+        if cfg.use_rerun:
+            init_rerun(session_name="vr_lerobot_teleop")
+
+        if not duo_robot.is_connected or not teleop_device.is_connected:
+            raise ValueError("Robot or teleop is not connected!")
+
+        controller.capture_initial_observations()
+
+        log_message(logger, "Starting teleop loop. Connect your VR headset to teleoperate the robot...")
+        loop_count = 0
+        reset_active = False
+
         while True:
             t0 = time.perf_counter()
             t_control = t_rerun = t_dataset = None  # TODO: Remove timing debug
@@ -171,11 +177,10 @@ def main():
 
             # Get teleop action
             vr_obs = teleop_device.last_observation
-            camera_frames = {}  # Populated by process_vr_observation if available
+            result = None
+            camera_frames = {}
 
-            if vr_obs is None:
-                pass  # No observation received yet; cameras still streamed below
-            else:
+            if vr_obs is not None:
                 action_str = vr_obs.get('action', 'none')
 
                 # The headset repeats the action until the button timer expires.
@@ -215,9 +220,7 @@ def main():
                         obs, action = result
 
                         # Collect camera frames from observation (avoids double camera read)
-                        for cam_name in duo_robot.cameras:
-                            if cam_name in obs:
-                                camera_frames[cam_name] = obs[cam_name]
+                        camera_frames = {name: obs[key] for name, key in camera_keys.items() if key in obs}
 
                         if cfg.use_rerun:
                             log_rerun_data(observation=obs, action=action)
@@ -227,9 +230,14 @@ def main():
                         if recording and not reset_requested and not resetting:
                             record_step(dataset, cfg, obs, action)
 
+            if result is None:
+                controller.hold()
+
             # Always stream cameras — reuse obs frames when available, otherwise read directly
             for cam_name, cam in duo_robot.cameras.items():
-                frame = camera_frames.get(cam_name) if camera_frames else cam.async_read()
+                frame = camera_frames.get(cam_name)
+                if frame is None:
+                    frame = cam.async_read()
                 # MuJoCo observations are RGB. The streaming tracks accept BGR.
                 camera_server.update_camera_frame(cam_name, frame[:, :, ::-1] if cfg.sim else frame)
             if cfg.sim:
@@ -245,7 +253,7 @@ def main():
     except KeyboardInterrupt:
         log_message(logger, "\nStopping teleop...")
     finally:
-        if cfg.sim:
+        if duo_robot.is_connected:
             duo_robot.disconnect()
         # Skip pushing to Hub if save_dataset already did it and no new episodes
         # were recorded since then (finalized_dataset=True means no start_episode fired).

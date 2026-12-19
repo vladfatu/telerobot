@@ -8,6 +8,8 @@ from lerobot.processor import RobotActionProcessorStep, TransitionKey
 
 from telerobot.config import ArmConfig
 
+RESET_TOLERANCE_DEG = 0.2
+
 
 class MotionLimiter(RobotActionProcessorStep):
     """Bound the Cartesian target before IK and check the resulting motor command."""
@@ -63,15 +65,15 @@ class MotionLimiter(RobotActionProcessorStep):
         return self.limit_joints(observation, action, speed=speed)
 
     def limit_joints(self, observation, action, *, speed=None):
-        """Scale all arm joints together, leaving the independent gripper command intact."""
+        """Scale all arm joints together from measured feedback, leaving the gripper intact."""
         current = np.array([observation[key] for key in self.keys], dtype=float)
+        if speed is None:
+            speed = self.cfg.max_joint_speed_deg_s
         delta = np.array([action[key] for key in self.keys], dtype=float) - current
         if "gripper.pos" in self.keys:
             delta[self.keys.index("gripper.pos")] = 0
-        if not np.isfinite(delta).all():
+        if not np.isfinite(current).all() or not np.isfinite(delta).all():
             raise ValueError("Non-finite joint observation or target")
-        if speed is None:
-            speed = self.cfg.max_joint_speed_deg_s
         largest = np.max(np.abs(delta))
         if speed is not None and largest > speed * self.dt:
             delta *= speed * self.dt / largest

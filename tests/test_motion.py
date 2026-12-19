@@ -16,6 +16,22 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "config"
 
 
 class MotionTests(unittest.TestCase):
+    def test_default_speeds_and_independent_overrides(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.yaml"
+            for options, ee, joint in (
+                ("", .20, 100),
+                (", max_ee_speed_m_s: 0.04", .04, 100),
+                (", max_joint_speed_deg_s: 30", .20, 30),
+                (", use_degrees: false", None, None),
+            ):
+                with self.subTest(options=options):
+                    path.write_text(f"arms:\n  right: {{type: so101, port: test{options}}}\n")
+                    arm = load_config(path).arms["right"]
+                    self.assertEqual(arm.max_ee_speed_m_s, ee)
+                    self.assertEqual(arm.max_joint_speed_deg_s, joint)
+                    self.assertEqual(arm.reset_joint_speed_deg_s, 150)
+
     def test_speed_config(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.yaml"
@@ -100,6 +116,8 @@ class MotionTests(unittest.TestCase):
 
     def test_hardware_reset_without_vr_speed_limits(self):
         cfg = load_config(EXAMPLES / "single-arm.yaml")
+        cfg.arms["right"].max_ee_speed_m_s = None
+        cfg.arms["right"].max_joint_speed_deg_s = None
         names = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
         obs = {f"{name}.pos": 0.0 for name in names}
         obs["main"] = np.zeros((8, 8, 3))
